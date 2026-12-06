@@ -233,6 +233,16 @@ class MainWindow(QMainWindow):
         rescan_action.triggered.connect(self._rescan)
         file_menu.addAction(rescan_action)
         file_menu.addSeparator()
+        catalog_menu = file_menu.addMenu("记住的目录")
+        catalog_menu.addAction("选择目录…", self._choose_catalog_folder)
+        self._open_catalog_action = catalog_menu.addAction("打开并刷新", self._refresh_catalog)
+        self._auto_catalog_action = QAction("启动时自动刷新", self)
+        self._auto_catalog_action.setCheckable(True)
+        self._auto_catalog_action.toggled.connect(self._set_catalog_auto_refresh)
+        catalog_menu.addAction(self._auto_catalog_action)
+        self._forget_catalog_action = catalog_menu.addAction("忘记目录", self._forget_catalog)
+        catalog_menu.aboutToShow.connect(self._update_catalog_menu)
+        file_menu.addSeparator()
         quit_action = QAction("退出", self)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
@@ -305,6 +315,49 @@ class MainWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, "选择要分类的文件夹", start_dir)
         if folder:
             self._start_scan([Path(folder)])
+
+    def refresh_startup_catalog(self) -> None:
+        if self._settings.value("catalog_auto_refresh", False, type=bool):
+            self._refresh_catalog()
+
+    def _catalog_folder(self) -> str:
+        return self._settings.value("catalog_folder", "", type=str)
+
+    def _choose_catalog_folder(self) -> None:
+        start_dir = self._catalog_folder() or self._settings.value("last_dir", "", type=str)
+        folder = QFileDialog.getExistingDirectory(self, "选择要记住的目录", start_dir)
+        if folder:
+            self._settings.setValue("catalog_folder", folder)
+            self._refresh_catalog()
+
+    def _refresh_catalog(self) -> None:
+        folder = self._catalog_folder()
+        if not folder:
+            return
+        path = Path(folder)
+        if not path.is_dir():
+            self.statusBar().showMessage("记住的目录不可用：{}".format(folder), 12000)
+            return
+        self._start_scan([path])
+
+    def _set_catalog_auto_refresh(self, checked: bool) -> None:
+        self._settings.setValue("catalog_auto_refresh", checked)
+
+    def _forget_catalog(self) -> None:
+        self._settings.remove("catalog_folder")
+        self._settings.remove("catalog_auto_refresh")
+
+    def _update_catalog_menu(self) -> None:
+        folder = self._catalog_folder()
+        self._open_catalog_action.setText(
+            "打开并刷新（{}）".format(folder) if folder else "打开并刷新"
+        )
+        self._open_catalog_action.setEnabled(bool(folder))
+        self._auto_catalog_action.setEnabled(bool(folder))
+        self._auto_catalog_action.setChecked(
+            self._settings.value("catalog_auto_refresh", False, type=bool)
+        )
+        self._forget_catalog_action.setEnabled(bool(folder))
 
     def _rescan(self) -> None:
         if self._roots:
@@ -662,7 +715,7 @@ class MainWindow(QMainWindow):
             self,
             config.APP_NAME,
             "<b>{}</b><br><br>"
-            "按时长 / 帧率 / 分辨率 / 有无声音给视频分组。鼠标停在缩略图上自动预览，"
+            "按时长 / 帧率 / 分辨率 / 有无声音 / 修改日期给视频分组。鼠标停在缩略图上自动预览，"
             "选中后按空格用系统播放器播放，双击可在文件夹中定位；"
             "多选后可用「移动到」整理到别的文件夹（Ctrl+Z 撤销）。<br><br>"
             "ffprobe：{}<br>ffmpeg：{}<br>静音识别：{}".format(
