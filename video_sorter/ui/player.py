@@ -17,21 +17,6 @@ from PySide6.QtWidgets import (
 from ..classify import format_duration
 
 
-_ICON_BUTTON_STYLE = """
-QToolButton {
-    background-color: #232c3b;
-    border: 1px solid #566378;
-    border-radius: 7px;
-    min-width: 38px;
-    min-height: 34px;
-}
-QToolButton:hover { background-color: #364660; }
-QToolButton:checked, QToolButton:pressed { background-color: #254e80; }
-QToolButton:focus { border: 2px solid #9accff; }
-QToolButton:disabled { background-color: #28303d; border-color: #414b5b; }
-"""
-
-
 class PlayerPage(QWidget):
     backRequested = Signal()
     fullscreenRequested = Signal()
@@ -81,8 +66,9 @@ class PlayerPage(QWidget):
         self._next = self._icon_button(
             "next", "下一个", lambda: self._step(1)
         )
-        self._mute = QCheckBox("静音")
-        self._mute.toggled.connect(self._audio.setMuted)
+        self._mute = self._icon_button("speaker", "静音")
+        self._mute.setCheckable(True)
+        self._mute.toggled.connect(self._set_muted)
         volume = QSlider(Qt.Orientation.Horizontal)
         volume.setAccessibleName("音量")
         volume.setRange(0, 100)
@@ -132,7 +118,7 @@ class PlayerPage(QWidget):
         ):
             controls.addWidget(widget)
         controls.addStretch(1)
-        self._fullscreen = self._button("全屏", self.fullscreenRequested.emit)
+        self._fullscreen = self._icon_button("fullscreen", "全屏", self.fullscreenRequested.emit)
         controls.addWidget(self._fullscreen)
 
         layout = QVBoxLayout(self)
@@ -171,7 +157,17 @@ class PlayerPage(QWidget):
         self.media.setSource(QUrl())
 
     def set_fullscreen(self, active: bool) -> None:
-        self._fullscreen.setText("退出全屏" if active else "全屏")
+        if active:
+            self._set_icon(self._fullscreen, "exit_fullscreen", "退出全屏")
+        else:
+            self._set_icon(self._fullscreen, "fullscreen", "全屏")
+
+    def _set_muted(self, muted: bool) -> None:
+        self._audio.setMuted(muted)
+        if muted:
+            self._set_icon(self._mute, "muted", "取消静音")
+        else:
+            self._set_icon(self._mute, "speaker", "静音")
 
     def _toggle_queue(self, visible: bool) -> None:
         self._queue.setVisible(visible)
@@ -189,7 +185,6 @@ class PlayerPage(QWidget):
         button = QToolButton()
         button.setIconSize(QSize(22, 22))
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        button.setStyleSheet(_ICON_BUTTON_STYLE)
         if callback is not None:
             button.clicked.connect(callback)
         self._set_icon(button, icon, label)
@@ -311,15 +306,35 @@ def _player_icon(symbol: str) -> QIcon:
             painter.drawPolygon(QPolygon([QPoint(4, 4), QPoint(14, 11), QPoint(4, 18)]))
             painter.drawRoundedRect(15, 4, 3, 14, 1, 1)
         else:
+            if symbol in ("speaker", "muted"):
+                painter.drawPolygon(QPolygon([
+                    QPoint(2, 8), QPoint(6, 8), QPoint(11, 4), QPoint(11, 18),
+                    QPoint(6, 14), QPoint(2, 14),
+                ]))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             pen = QPen(ink)
             pen.setWidthF(1.7)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
-            painter.drawRoundedRect(2, 4, 18, 14, 2, 2)
-            painter.drawLine(13, 4, 13, 18)
-            outer, tip = (6, 9) if symbol == "collapse" else (9, 6)
-            painter.drawPolyline(QPolygon([QPoint(outer, 8), QPoint(tip, 11), QPoint(outer, 14)]))
+            if symbol in ("fullscreen", "exit_fullscreen"):
+                corner, tip = (4, 9) if symbol == "fullscreen" else (9, 4)
+                for x, y in ((1, 1), (-1, 1), (-1, -1), (1, -1)):
+                    painter.drawPolyline(QPolygon([
+                        QPoint(11 + x * (tip - 11), 11 + y * (corner - 11)),
+                        QPoint(11 + x * (corner - 11), 11 + y * (corner - 11)),
+                        QPoint(11 + x * (corner - 11), 11 + y * (tip - 11)),
+                    ]))
+            elif symbol == "speaker":
+                painter.drawArc(9, 7, 7, 8, -55 * 16, 110 * 16)
+                painter.drawArc(8, 4, 12, 14, -55 * 16, 110 * 16)
+            elif symbol == "muted":
+                painter.drawLine(14, 8, 20, 14)
+                painter.drawLine(14, 14, 20, 8)
+            else:
+                painter.drawRoundedRect(2, 4, 18, 14, 2, 2)
+                painter.drawLine(13, 4, 13, 18)
+                outer, tip = (6, 9) if symbol == "collapse" else (9, 6)
+                painter.drawPolyline(QPolygon([QPoint(outer, 8), QPoint(tip, 11), QPoint(outer, 14)]))
         painter.end()
         icon.addPixmap(pixmap, mode)
     return icon

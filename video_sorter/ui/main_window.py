@@ -5,10 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from PySide6.QtCore import QEvent, QObject, QPersistentModelIndex, QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPersistentModelIndex, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QCursor,
+    QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
     QGuiApplication,
@@ -272,6 +273,7 @@ class MainWindow(QMainWindow):
         self._player_mode_action.toggled.connect(self._set_player_mode)
 
         tools_menu = self.menuBar().addMenu("工具")
+        tools_menu.addAction("打开缓存文件位置", self._open_cache_folder)
         clear_cache_action = QAction("清空缩略图缓存", self)
         clear_cache_action.triggered.connect(self._clear_cache)
         tools_menu.addAction(clear_cache_action)
@@ -812,6 +814,16 @@ class MainWindow(QMainWindow):
         if not probe.can_measure_silence():
             parts.append("缺少 PyAV，无法识别静音音轨")
         self._status_label.setText("　·　".join(parts))
+
+    def _open_cache_folder(self) -> None:
+        folder = self._cache.root
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, config.APP_NAME, f"无法创建缓存文件夹：{exc}")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            QMessageBox.warning(self, config.APP_NAME, f"无法打开缓存文件夹：{folder}")
 
     def _clear_cache(self) -> None:
         self._cache.clear()
