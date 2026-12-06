@@ -167,31 +167,28 @@ class VideoFilterProxy(QSortFilterProxyModel):
         super().__init__(parent)
         self.setSortRole(SORT_ROLE)
         self.setDynamicSortFilter(True)
-        self._dimensions: Tuple[str, ...] = ()
-        self._group_path: Tuple[str, ...] = ()
+        self._group: Tuple[Tuple[str, str], ...] = ()
         self._text = ""
 
     def set_group(self, dimensions: Sequence[str], group_path: Sequence[str]) -> None:
-        self._dimensions = tuple(dimensions)
-        self._group_path = tuple(group_path)
-        self.invalidateFilter()
+        group = tuple(zip(dimensions, group_path))
+        if group != self._group:
+            self._group = group
+            self.invalidateFilter()
 
     def set_text(self, text: str) -> None:
-        self._text = text.strip().lower()
-        self.invalidateFilter()
+        normalized = text.strip().lower()
+        if normalized != self._text:
+            self._text = normalized
+            self.invalidateFilter()
 
     def filterAcceptsRow(self, source_row: int, source_parent: QModelIndex) -> bool:  # noqa: N802
-        index = self.sourceModel().index(source_row, 0, source_parent)
-        item: Optional[VideoItem] = index.data(ITEM_ROLE)
-        if item is None:
-            return False
+        if not self._text and not self._group:
+            return True
+        item = self.sourceModel().items()[source_row]
         if self._text and self._text not in item.info.name.lower():
             return False
-        if self._group_path:
-            actual = classify.group_path(item.labels, self._dimensions)
-            if tuple(actual[: len(self._group_path)]) != self._group_path:
-                return False
-        return True
+        return all(getattr(item.labels, dimension) == label for dimension, label in self._group)
 
 
 def item_size(display_size: Tuple[int, int]) -> QSize:

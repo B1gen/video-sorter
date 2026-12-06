@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from os import stat_result
 import shutil
 from pathlib import Path
 from typing import Optional, Tuple
@@ -24,15 +25,13 @@ class ThumbnailCache:
         self.enabled = enabled
         self.root = _cache_root()
 
-    def load(self, path: Path) -> Optional[Tuple[VideoInfo, Optional[QImage]]]:
+    def load(self, path: Path, *, stat: Optional[stat_result] = None) -> Optional[Tuple[VideoInfo, Optional[QImage]]]:
         if not self.enabled:
             return None
-        key = self._key(path)
+        key = self._key(path, stat)
         if key is None:
             return None
         meta_file = self._file(key, "json")
-        if not meta_file.is_file():
-            return None
         try:
             data = json.loads(meta_file.read_text("utf-8"))
         except (OSError, ValueError):
@@ -40,10 +39,9 @@ class ThumbnailCache:
         info = VideoInfo.from_dict(path, data)
         image = None
         thumb_file = self._file(key, "jpg")
-        if thumb_file.is_file():
-            loaded = QImage(str(thumb_file))
-            if not loaded.isNull():
-                image = loaded
+        loaded = QImage(str(thumb_file))
+        if not loaded.isNull():
+            image = loaded
         return info, image
 
     def store(self, info: VideoInfo, image: Optional[QImage]) -> None:
@@ -74,9 +72,9 @@ class ThumbnailCache:
                     continue
         return total
 
-    def _key(self, path: Path) -> Optional[str]:
+    def _key(self, path: Path, stat: Optional[stat_result] = None) -> Optional[str]:
         try:
-            stat = path.stat()
+            stat = stat if stat is not None else path.stat()
         except OSError:
             return None
         raw = "{}|{}|{}|{}x{}|v{}".format(

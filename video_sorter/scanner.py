@@ -38,7 +38,7 @@ class _WalkThread(QThread):
         for path in self._iter_videos():
             if self._cancel.is_set():
                 break
-            key = str(path).lower()
+            key = os.path.normcase(str(path))
             if key in seen:
                 continue
             seen.add(key)
@@ -77,7 +77,7 @@ class _WalkThread(QThread):
 
 
 class _ProbeSignals(QObject):
-    ready = Signal(object, object)
+    ready = Signal(object, object, object)
 
 
 class _ProbeTask(QRunnable):
@@ -103,11 +103,12 @@ class _ProbeTask(QRunnable):
             return
         # 文件日期来自本次扫描，不依赖缓存里的视频元信息。
         try:
-            modified_at = self._path.stat().st_mtime
+            stat = self._path.stat()
         except OSError:
-            modified_at = None
+            stat = None
+        modified_at = stat.st_mtime if stat is not None else None
         try:
-            cached = self._cache.load(self._path)
+            cached = self._cache.load(self._path, stat=stat) if stat is not None else None
             if cached is not None:
                 info, image = cached
                 info.modified_at = modified_at
@@ -116,7 +117,7 @@ class _ProbeTask(QRunnable):
                     if info.audio_silent is not None or info.has_audio is False:
                         self._cache.store(info, image)
                 if not self._cancel.is_set():
-                    self._signals.ready.emit(info, image)
+                    self._signals.ready.emit(self._cancel, info, image)
                 return
             result = probe_module.probe(self._path, self._thumb_width, self._thumb_height)
             image = to_qimage(result.thumbnail)
@@ -127,7 +128,7 @@ class _ProbeTask(QRunnable):
         info.modified_at = modified_at
         self._cache.store(info, image)
         if not self._cancel.is_set():
-            self._signals.ready.emit(info, image)
+            self._signals.ready.emit(self._cancel, info, image)
 
 
 class ScanController(QObject):
@@ -198,7 +199,7 @@ class ScanController(QObject):
         self._pool.waitForDone(3000)
 
     def _on_batch(self, paths: List[Path]) -> None:
-        if self._cancel.is_set():
+        if self.sender() is not self._walker or not self._running:
             return
         self._total += len(paths)
         self.progress.emit(self._done, self._total)
@@ -214,17 +215,20 @@ class ScanController(QObject):
             self._pool.start(task)
 
     def _on_walk_finished(self, total: int) -> None:
+        if self.sender() is not self._walker or not self._running:
+            return
         self._walk_complete = True
         self._total = total
         self.progress.emit(self._done, self._total)
         self._maybe_finish()
 
-    def _on_probe_ready(self, info: VideoInfo, image) -> None:
-        if self._cancel.is_set():
+    def _on_probe_ready(self, cancel: threading.Event, info: VideoInfo, image) -> None:
+        if cancel is not self._cancel or not self._running:
             return
         self._done += 1
         self.videoReady.emit(info, image)
-        self.progress.emit(self._done, self._total)
+        if self._done % BATCH_SIZE == 0 or self._done == self._total:
+            self.progress.emit(self._done, self._total)
         self._maybe_finish()
 
     def _maybe_finish(self) -> None:

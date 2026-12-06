@@ -234,13 +234,13 @@ class MainWindow(QMainWindow):
         file_menu.addAction(rescan_action)
         file_menu.addSeparator()
         catalog_menu = file_menu.addMenu("记住的目录")
-        catalog_menu.addAction("选择目录…", self._choose_catalog_folder)
-        self._open_catalog_action = catalog_menu.addAction("打开并刷新", self._refresh_catalog)
+        catalog_menu.addAction("添加目录…", self._choose_catalog_folder)
+        self._open_catalog_action = catalog_menu.addAction("刷新全部目录", self._refresh_catalog)
         self._auto_catalog_action = QAction("启动时自动刷新", self)
         self._auto_catalog_action.setCheckable(True)
         self._auto_catalog_action.toggled.connect(self._set_catalog_auto_refresh)
         catalog_menu.addAction(self._auto_catalog_action)
-        self._forget_catalog_action = catalog_menu.addAction("忘记目录", self._forget_catalog)
+        self._forget_catalog_menu = catalog_menu.addMenu("忘记目录")
         catalog_menu.aboutToShow.connect(self._update_catalog_menu)
         file_menu.addSeparator()
         quit_action = QAction("退出", self)
@@ -320,44 +320,62 @@ class MainWindow(QMainWindow):
         if self._settings.value("catalog_auto_refresh", False, type=bool):
             self._refresh_catalog()
 
-    def _catalog_folder(self) -> str:
-        return self._settings.value("catalog_folder", "", type=str)
+    def _catalog_folders(self) -> List[str]:
+        folders = self._settings.value("catalog_folders")
+        if folders is None:
+            legacy = self._settings.value("catalog_folder", "", type=str)
+            return [legacy] if legacy else []
+        return [folders] if isinstance(folders, str) and folders else list(folders or [])
+
+    def _save_catalog_folders(self, folders: List[str]) -> None:
+        self._settings.setValue("catalog_folders", folders)
+        self._settings.remove("catalog_folder")
 
     def _choose_catalog_folder(self) -> None:
-        start_dir = self._catalog_folder() or self._settings.value("last_dir", "", type=str)
+        folders = self._catalog_folders()
+        start_dir = folders[-1] if folders else self._settings.value("last_dir", "", type=str)
         folder = QFileDialog.getExistingDirectory(self, "选择要记住的目录", start_dir)
-        if folder:
-            self._settings.setValue("catalog_folder", folder)
-            self._refresh_catalog()
-
-    def _refresh_catalog(self) -> None:
-        folder = self._catalog_folder()
         if not folder:
             return
-        path = Path(folder)
-        if not path.is_dir():
-            self.statusBar().showMessage("记住的目录不可用：{}".format(folder), 12000)
+        path = Path(folder).resolve()
+        if any(Path(saved).resolve() == path for saved in folders):
+            self.statusBar().showMessage("该目录已记住", 5000)
             return
-        self._start_scan([path])
+        self._save_catalog_folders([*folders, str(path)])
+        self._refresh_catalog()
+
+    def _refresh_catalog(self) -> None:
+        paths = [Path(folder) for folder in self._catalog_folders()]
+        available = [path for path in paths if path.is_dir()]
+        if available:
+            self._start_scan(available)
+        if len(available) < len(paths):
+            missing = [str(path) for path in paths if path not in available]
+            self.statusBar().showMessage("记住的目录不可用：" + "、".join(missing), 12000)
 
     def _set_catalog_auto_refresh(self, checked: bool) -> None:
         self._settings.setValue("catalog_auto_refresh", checked)
 
-    def _forget_catalog(self) -> None:
-        self._settings.remove("catalog_folder")
-        self._settings.remove("catalog_auto_refresh")
+    def _forget_catalog(self, folder: str) -> None:
+        folders = self._catalog_folders()
+        folders.remove(folder)
+        self._save_catalog_folders(folders)
+        if not folders:
+            self._auto_catalog_action.setChecked(False)
+            self._settings.remove("catalog_auto_refresh")
 
     def _update_catalog_menu(self) -> None:
-        folder = self._catalog_folder()
-        self._open_catalog_action.setText(
-            "打开并刷新（{}）".format(folder) if folder else "打开并刷新"
-        )
-        self._open_catalog_action.setEnabled(bool(folder))
-        self._auto_catalog_action.setEnabled(bool(folder))
+        folders = self._catalog_folders()
+        self._open_catalog_action.setEnabled(bool(folders))
+        self._auto_catalog_action.setEnabled(bool(folders))
         self._auto_catalog_action.setChecked(
             self._settings.value("catalog_auto_refresh", False, type=bool)
         )
-        self._forget_catalog_action.setEnabled(bool(folder))
+        self._forget_catalog_menu.clear()
+        self._forget_catalog_menu.setEnabled(bool(folders))
+        for folder in folders:
+            action = self._forget_catalog_menu.addAction(folder.replace("&", "&&"))
+            action.triggered.connect(lambda _checked=False, saved=folder: self._forget_catalog(saved))
 
     def _rescan(self) -> None:
         if self._roots:
@@ -367,6 +385,7 @@ class MainWindow(QMainWindow):
         roots = [Path(root) for root in roots if Path(root).exists()]
         if not roots:
             return
+        self._scanner.cancel()
         self._roots = list(roots)
         self._settings.setValue("last_dir", str(roots[0]))
         self._drop_area.set_message(_roots_message(roots))
