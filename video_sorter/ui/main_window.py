@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from PySide6.QtCore import QEvent, QObject, QPersistentModelIndex, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QObject, QPersistentModelIndex, QSettings, QSignalBlocker, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QCursor,
@@ -152,11 +152,13 @@ class MainWindow(QMainWindow):
         self._progress = QProgressBar()
         self._progress.setMaximumWidth(220)
         self._progress.setVisible(False)
-        self._status_label = QLabel("请选择或拖入一个文件夹")
+        self._status_text = ""
         self._detail_label = QLabel("")
-        self.statusBar().addWidget(self._status_label, 1)
         self.statusBar().addPermanentWidget(self._detail_label)
         self.statusBar().addPermanentWidget(self._progress)
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(self._show_scan_status)
 
         self._flush_timer = QTimer(self)
         self._flush_timer.setInterval(FLUSH_INTERVAL_MS)
@@ -308,7 +310,7 @@ class MainWindow(QMainWindow):
         self._view.verticalScrollBar().valueChanged.connect(lambda _value: self._refresh_hover())
         self._preview.frameReady.connect(self._on_preview_frame)
         self._mover.filesMoved.connect(self._on_files_moved)
-        self._mover.message.connect(lambda text: self.statusBar().showMessage(text, 8000))
+        self._mover.message.connect(lambda text: self._show_status_message(text, 8000))
         self._scanner.videoReady.connect(self._on_video_ready)
         self._scanner.progress.connect(self._on_progress)
         self._scanner.scanFinished.connect(self._on_scan_finished)
@@ -359,10 +361,10 @@ class MainWindow(QMainWindow):
                 known.add(resolved)
                 added += 1
         if not added:
-            self.statusBar().showMessage("所选目录已记住", 5000)
+            self._show_status_message("所选目录已记住", 5000)
             return False
         self._save_catalog_folders(folders)
-        self.statusBar().showMessage("已记住 {} 个目录".format(added), 5000)
+        self._show_status_message("已记住 {} 个目录".format(added), 5000)
         return True
 
     def _open_catalog_folder(self, folder: str) -> None:
@@ -370,7 +372,7 @@ class MainWindow(QMainWindow):
         if path.is_dir():
             self._start_scan([path])
         else:
-            self.statusBar().showMessage("记住的目录不可用：" + folder, 12000)
+            self._show_status_message("记住的目录不可用：" + folder, 12000)
 
     def _refresh_catalog(self) -> None:
         paths = [Path(folder) for folder in self._catalog_folders()]
@@ -379,7 +381,7 @@ class MainWindow(QMainWindow):
             self._start_scan(available)
         if len(available) < len(paths):
             missing = [str(path) for path in paths if path not in available]
-            self.statusBar().showMessage("记住的目录不可用：" + "、".join(missing), 12000)
+            self._show_status_message("记住的目录不可用：" + "、".join(missing), 12000)
 
     def _forget_catalog(self, folder: str) -> None:
         folders = self._catalog_folders()
@@ -553,7 +555,7 @@ class MainWindow(QMainWindow):
     def _set_player_mode(self, enabled: bool) -> None:
         self._settings.setValue("builtin_player", enabled)
         if enabled:
-            self.statusBar().showMessage("选中视频后按空格或双击，即可打开内置播放器", 6000)
+            self._show_status_message("选中视频后按空格或双击，即可打开内置播放器", 6000)
         else:
             self._return_to_library()
 
@@ -813,7 +815,16 @@ class MainWindow(QMainWindow):
             parts.append("未检测到 ffprobe（已使用内置解码器）")
         if not probe.can_measure_silence():
             parts.append("缺少 PyAV，无法识别静音音轨")
-        self._status_label.setText("　·　".join(parts))
+        self._status_text = "　·　".join(parts)
+        if not self._status_timer.isActive():
+            self._show_scan_status()
+
+    def _show_status_message(self, text: str, timeout_ms: int) -> None:
+        self._status_timer.start(timeout_ms)
+        self.statusBar().showMessage(text)
+
+    def _show_scan_status(self) -> None:
+        self.statusBar().showMessage(self._status_text)
 
     def _open_cache_folder(self) -> None:
         folder = self._cache.root
@@ -865,7 +876,8 @@ class MainWindow(QMainWindow):
         self._desc_box.setChecked(self._settings.value("sort_desc", False, type=bool))
 
         self._preview_action.setChecked(self._settings.value("hover_preview", True, type=bool))
-        self._player_mode_action.setChecked(self._settings.value("builtin_player", False, type=bool))
+        with QSignalBlocker(self._player_mode_action):
+            self._player_mode_action.setChecked(self._settings.value("builtin_player", False, type=bool))
 
         thumb_index = self._settings.value("thumb_index", config.DEFAULT_DISPLAY_INDEX, type=int)
         self._size_slider.setValue(max(0, min(thumb_index, len(config.DISPLAY_SIZES) - 1)))
@@ -882,6 +894,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802
         self._return_to_library()
         self._settings.setValue("geometry", self.saveGeometry())
+        self._status_timer.stop()
         self._flush_timer.stop()
         self._tree_timer.stop()
         self._hover_timer.stop()
