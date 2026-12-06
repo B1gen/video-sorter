@@ -1,10 +1,11 @@
-"""分类规则：时长 / 帧率 / 分辨率 / 声音的分档逻辑。
+"""分类规则：时长 / 帧率 / 分辨率 / 声音 / 修改日期的分档逻辑。
 
 想改分类档位，直接改本文件顶部的三张表即可，界面会自动跟着变。
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import List, Optional, Sequence, Tuple
 
 from .models import VideoInfo, VideoLabels
@@ -77,6 +78,7 @@ GROUP_MODES: Sequence[Tuple[str, str, Tuple[str, ...]]] = (
     ("audio", "声音", ("audio",)),
     ("audio_duration", "声音 → 时长", ("audio", "duration")),
     ("audio_resolution", "声音 → 分辨率", ("audio", "resolution")),
+    ("modified_date", "修改日期", ("modified_date",)),
 )
 
 
@@ -130,11 +132,23 @@ def is_muted(labels: VideoLabels) -> bool:
     return labels.audio in (AUDIO_SILENT, AUDIO_NONE)
 
 
+def modified_date_label(timestamp: Optional[float]) -> Tuple[str, float]:
+    if timestamp is not None:
+        try:
+            day = datetime.fromtimestamp(timestamp).date()
+        except (OSError, OverflowError, ValueError):
+            pass
+        else:
+            return day.isoformat(), -float(day.toordinal())
+    return "未知日期", UNKNOWN_RANK
+
+
 def labels_for(info: VideoInfo) -> VideoLabels:
     duration_text, duration_rank = duration_label(info.duration)
     fps_text, fps_rank = fps_label(info.fps)
     resolution_text, resolution_rank, orientation = resolution_label(info.width, info.height)
     audio_text, audio_rank = audio_label(info.has_audio, info.audio_silent)
+    modified_date, modified_date_rank = modified_date_label(info.modified_at)
     return VideoLabels(
         duration=duration_text,
         fps=fps_text,
@@ -145,6 +159,8 @@ def labels_for(info: VideoInfo) -> VideoLabels:
         fps_rank=fps_rank,
         resolution_rank=resolution_rank,
         audio_rank=audio_rank,
+        modified_date=modified_date,
+        modified_date_rank=modified_date_rank,
     )
 
 
@@ -155,6 +171,7 @@ def group_path(labels: VideoLabels, dimensions: Sequence[str]) -> List[str]:
         "fps": labels.fps,
         "resolution": labels.resolution,
         "audio": labels.audio,
+        "modified_date": labels.modified_date,
     }
     return [values[dimension] for dimension in dimensions]
 
@@ -165,6 +182,7 @@ def rank_of(labels: VideoLabels, dimension: str) -> float:
         "fps": labels.fps_rank,
         "resolution": labels.resolution_rank,
         "audio": labels.audio_rank,
+        "modified_date": labels.modified_date_rank,
     }
     return ranks[dimension]
 

@@ -51,6 +51,7 @@ class VideoInfo:
     # None 表示没能识别；audio_silent 只有装了 ffmpeg 才能测出来
     has_audio: Optional[bool] = None
     audio_silent: Optional[bool] = None
+    modified_at: Optional[float] = None
 
     @property
     def name(self) -> str:
@@ -102,3 +103,5 @@ class VideoLabels:
     fps_rank: float = float("inf")
     resolution_rank: float = float("inf")
     audio_rank: float = float("inf")
+    modified_date: str = "未知日期"
+    modified_date_rank: float = float("inf")

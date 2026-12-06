@@ -101,10 +101,16 @@ class _ProbeTask(QRunnable):
     def run(self) -> None:
         if self._cancel.is_set():
             return
+        # 文件日期来自本次扫描，不依赖缓存里的视频元信息。
+        try:
+            modified_at = self._path.stat().st_mtime
+        except OSError:
+            modified_at = None
         try:
             cached = self._cache.load(self._path)
             if cached is not None:
                 info, image = cached
+                info.modified_at = modified_at
                 if _audio_incomplete(info):
                     probe_module.fill_audio(info)
                     if info.audio_silent is not None or info.has_audio is False:
@@ -118,6 +124,7 @@ class _ProbeTask(QRunnable):
         except Exception as exc:  # 单个坏文件不该影响整次扫描
             info = VideoInfo(path=self._path, error="解析失败：{}".format(exc))
             image = None
+        info.modified_at = modified_at
         self._cache.store(info, image)
         if not self._cancel.is_set():
             self._signals.ready.emit(info, image)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -58,6 +59,27 @@ def test_group_path_follows_mode():
     ]
     assert classify.group_path(labels, ("duration",)) == ["5–10 秒"]
     assert classify.dimensions_for_mode("all") == ("resolution", "fps", "duration")
+
+
+def test_modified_date_groups_by_local_day_and_sorts_newest_first():
+    info = VideoInfo(path=Path("a.mp4"))
+    dimension = "modified_date"
+    dimensions = classify.dimensions_for_mode(dimension)
+    groups = (
+        (datetime(2026, 12, 5, 23, 59), "2026-12-05"),
+        (datetime(2026, 12, 6, 0, 1), "2026-12-06"),
+        (datetime(2026, 12, 6, 23, 59), "2026-12-06"),
+        (None, "未知日期"),
+    )
+    ranks = []
+    for date_time, expected in groups:
+        info.modified_at = date_time.timestamp() if date_time is not None else None
+        labels = classify.labels_for(info)
+        assert classify.group_path(labels, dimensions) == [expected]
+        ranks.append(classify.rank_of(labels, dimension))
+
+    older, newer, same_day, unknown = ranks
+    assert newer == same_day < older < unknown
 
 
 def test_formatters():
