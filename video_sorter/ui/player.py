@@ -92,9 +92,16 @@ class PlayerPage(QWidget):
         self._seek.setAccessibleName("播放进度")
         self._seek.setRange(0, 0)
         self._seek.setEnabled(False)
-        self._seek.sliderMoved.connect(self._show_time)
+        self._scrub_timer = QTimer(self)
+        self._scrub_timer.setSingleShot(True)
+        self._scrub_timer.setInterval(50)
+        self._scrub_timer.timeout.connect(self._preview_pending_seek)
+        self._pending_seek: int | None = None
+        self._resume_after_scrub = False
+        self._seek.sliderPressed.connect(self._start_scrub)
+        self._seek.sliderMoved.connect(self._scrub_to)
+        self._seek.sliderReleased.connect(self._finish_scrub)
         self._seek.valueChanged.connect(self._seek_to_slider)
-        self._seek.sliderReleased.connect(lambda: self.media.setPosition(self._seek.value()))
         self._time = QLabel("0:00 / --:--")
         self.media.durationChanged.connect(self._duration_changed)
         self.media.positionChanged.connect(self._position_changed)
@@ -197,6 +204,7 @@ class PlayerPage(QWidget):
 
     def release(self) -> None:
         self.video.cancel_pending_click()
+        self._reset_scrub()
         self.media.stop()
         self.media.setSource(QUrl())
 
@@ -243,6 +251,7 @@ class PlayerPage(QWidget):
         if not 0 <= row < len(self._paths):
             return
         self.video.cancel_pending_click()
+        self._reset_scrub()
         path = self._paths[row]
         self._title.setText(path.name)
         self._status.hide()
@@ -274,7 +283,7 @@ class PlayerPage(QWidget):
             self._set_icon(self._play, "play", "播放")
 
     def _media_status_changed(self, status) -> None:
-        if status != QMediaPlayer.MediaStatus.EndOfMedia:
+        if status != QMediaPlayer.MediaStatus.EndOfMedia or self._seek.isSliderDown():
             return
         row = self._queue.currentRow()
         if row + 1 < len(self._paths):
@@ -293,6 +302,46 @@ class PlayerPage(QWidget):
     def _duration_changed(self, duration: int) -> None:
         self._seek.setMaximum(duration)
         self._show_time(self.media.position())
+
+    def _start_scrub(self) -> None:
+        self._resume_after_scrub = (
+            self.media.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        )
+        if self._resume_after_scrub:
+            self.media.pause()
+
+    def _scrub_to(self, position: int) -> None:
+        if not self._seek.isSliderDown():
+            return
+        self._show_time(position)
+        self._pending_seek = position
+        if not self._scrub_timer.isActive():
+            self._preview_pending_seek()
+
+    def _preview_pending_seek(self) -> None:
+        if self._pending_seek is None:
+            return
+        position = self._pending_seek
+        self._pending_seek = None
+        self._scrub_timer.start()
+        if self.media.isSeekable():
+            self.media.setPosition(min(position, max(0, self.media.duration() - 1)))
+
+    def _finish_scrub(self) -> None:
+        position = self._seek.sliderPosition()
+        resume = self._resume_after_scrub
+        self._reset_scrub()
+        if self.media.isSeekable():
+            target = position if resume else min(position, max(0, self.media.duration() - 1))
+            if self.media.position() != target:
+                self.media.setPosition(target)
+        if resume:
+            self.media.play()
+
+    def _reset_scrub(self) -> None:
+        self._scrub_timer.stop()
+        self._pending_seek = None
+        self._resume_after_scrub = False
 
     def _seek_to_slider(self, position: int) -> None:
         if not self._seek.isSliderDown():
