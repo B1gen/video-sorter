@@ -34,7 +34,6 @@ EXCLUDED_MODULES = (
     "PySide6.Qt3DCore",
     "PySide6.QtCharts",
     "PySide6.QtDataVisualization",
-    "PySide6.QtMultimedia",
     "PySide6.QtPdf",
 )
 

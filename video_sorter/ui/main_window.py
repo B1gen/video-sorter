@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSplitter,
+    QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -52,6 +53,7 @@ from .list_model import (
     item_size,
 )
 from .move_controller import MoveController
+from .player import PlayerPage
 
 FLUSH_INTERVAL_MS = 150
 TREE_REFRESH_MS = 600
@@ -86,6 +88,11 @@ class MainWindow(QMainWindow):
         )
 
         self._build_ui()
+        self._pages = QStackedWidget(self)
+        self._browser_page = self.takeCentralWidget()
+        self._pages.addWidget(self._browser_page)
+        self.setCentralWidget(self._pages)
+        self._player_page: Optional[PlayerPage] = None
         self._build_menu()
         self._connect_signals()
         self._restore_settings()
@@ -262,6 +269,9 @@ class MainWindow(QMainWindow):
         self._preview_action.setChecked(True)
         self._preview_action.toggled.connect(self._on_preview_toggled)
         view_menu.addAction(self._preview_action)
+        self._player_mode_action = view_menu.addAction("内置播放器模式")
+        self._player_mode_action.setCheckable(True)
+        self._player_mode_action.toggled.connect(self._set_player_mode)
 
         tools_menu = self.menuBar().addMenu("工具")
         clear_cache_action = QAction("清空缩略图缓存", self)
@@ -513,6 +523,9 @@ class MainWindow(QMainWindow):
         item: Optional[VideoItem] = index.data(ITEM_ROLE)
         if item is None:
             return
+        if self._player_mode_action.isChecked():
+            self._play_item(item)
+            return
         if not reveal.reveal_in_file_manager(item.info.path):
             QMessageBox.warning(self, config.APP_NAME, "文件已不存在或无法打开所在文件夹。")
 
@@ -527,9 +540,63 @@ class MainWindow(QMainWindow):
         item: Optional[VideoItem] = index.data(ITEM_ROLE) if index.isValid() else None
         if item is None:
             return
+        self._play_item(item)
+
+    def _play_item(self, item: VideoItem) -> None:
         self._clear_hover()
-        if not reveal.open_file(item.info.path):
+        if self._player_mode_action.isChecked():
+            self._play_in_app(item)
+        elif not reveal.open_file(item.info.path):
             QMessageBox.warning(self, config.APP_NAME, "文件已不存在或没有可用的播放器。")
+
+    def _set_player_mode(self, enabled: bool) -> None:
+        self._settings.setValue("builtin_player", enabled)
+        if not enabled:
+            self._return_from_player()
+        else:
+            self.statusBar().showMessage("选中视频后按空格或双击，即可在软件内播放", 6000)
+
+    def _play_in_app(self, item: VideoItem) -> None:
+        if self._player_page is None:
+            self._player_page = PlayerPage(self._pages)
+            self._player_page.backRequested.connect(self._return_from_player)
+            self._player_page.escapeRequested.connect(self._player_back)
+            self._player_page.fullscreenRequested.connect(self._toggle_player_fullscreen)
+            self._pages.addWidget(self._player_page)
+        selected_rows = self._view.selectionModel().selectedRows()
+        selected = [index.data(ITEM_ROLE).info.path for index in sorted(
+            selected_rows, key=lambda index: index.row()
+        )]
+        path = item.info.path
+        if len(selected) > 1 and path in selected:
+            queue = selected
+        else:
+            queue = [
+                self._proxy.index(row, 0).data(ITEM_ROLE).info.path
+                for row in range(self._proxy.rowCount())
+            ]
+        self._pages.setCurrentWidget(self._player_page)
+        self._player_page.set_playlist(list(dict.fromkeys(queue)), path)
+
+    def _toggle_player_fullscreen(self) -> None:
+        self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)
+        if self._player_page is not None:
+            self._player_page.set_fullscreen(self.isFullScreen())
+
+    def _player_back(self) -> None:
+        if self.isFullScreen():
+            self._toggle_player_fullscreen()
+        else:
+            self._return_from_player()
+
+    def _return_from_player(self) -> None:
+        if self._player_page is None or self._pages.currentWidget() is not self._player_page:
+            return
+        if self.isFullScreen():
+            self._toggle_player_fullscreen()
+        self._player_page.release()
+        self._pages.setCurrentWidget(self._browser_page)
+        self._view.setFocus()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
         kind = event.type()
@@ -643,7 +710,8 @@ class MainWindow(QMainWindow):
         item: Optional[VideoItem] = index.data(ITEM_ROLE) if index.isValid() else None
         menu = QMenu(self)
         locate_action = menu.addAction("定位到文件夹（双击）")
-        play_action = menu.addAction("用默认播放器打开（空格）")
+        play_text = "在软件内播放（空格）" if self._player_mode_action.isChecked() else "用默认播放器打开（空格）"
+        play_action = menu.addAction(play_text)
         menu.addSeparator()
         copy_path_action = menu.addAction("复制完整路径")
         copy_name_action = menu.addAction("复制文件名")
@@ -660,8 +728,7 @@ class MainWindow(QMainWindow):
         if chosen is locate_action:
             reveal.reveal_in_file_manager(item.info.path)
         elif chosen is play_action:
-            self._clear_hover()
-            reveal.open_file(item.info.path)
+            self._play_item(item)
         elif chosen is copy_path_action:
             QGuiApplication.clipboard().setText(str(item.info.path))
         elif chosen is copy_name_action:
@@ -759,7 +826,7 @@ class MainWindow(QMainWindow):
             config.APP_NAME,
             "<b>{}</b><br><br>"
             "按时长 / 帧率 / 分辨率 / 有无声音 / 修改日期给视频分组。鼠标停在缩略图上自动预览，"
-            "选中后按空格用系统播放器播放，双击可在文件夹中定位；"
+            "选中后按空格播放。在「视图」中可切换内置播放器模式；"
             "多选后可用「移动到」整理到别的文件夹（Ctrl+Z 撤销）。<br><br>"
             "ffprobe：{}<br>ffmpeg：{}<br>静音识别：{}".format(
                 config.APP_NAME,
@@ -788,6 +855,7 @@ class MainWindow(QMainWindow):
         self._desc_box.setChecked(self._settings.value("sort_desc", False, type=bool))
 
         self._preview_action.setChecked(self._settings.value("hover_preview", True, type=bool))
+        self._player_mode_action.setChecked(self._settings.value("builtin_player", False, type=bool))
 
         thumb_index = self._settings.value("thumb_index", config.DEFAULT_DISPLAY_INDEX, type=int)
         self._size_slider.setValue(max(0, min(thumb_index, len(config.DISPLAY_SIZES) - 1)))
@@ -802,6 +870,7 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self._return_from_player()
         self._settings.setValue("geometry", self.saveGeometry())
         self._flush_timer.stop()
         self._tree_timer.stop()

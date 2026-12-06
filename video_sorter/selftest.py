@@ -44,6 +44,7 @@ def run(report_path: str) -> int:
         check("probe_no_audio", lambda: _check_probe(root / "无音轨.mp4", tone=None))
         check("thumbnail_cache", lambda: _check_cache(root / "有声音.mp4"))
         check("main_window", _check_window)
+        check("builtin_player", lambda: _check_player(root / "无音轨.mp4"))
 
     lines.append("RESULT {}".format("PASS" if failures == 0 else "FAIL ({})".format(failures)))
     text = "\n".join(lines) + "\n"
@@ -139,6 +140,38 @@ def _check_window() -> str:
     window.close()
     window.deleteLater()
     return "created"
+
+
+def _check_player(path: Path) -> str:
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    from .ui.player import PlayerPage
+
+    player = PlayerPage()
+    loop = QEventLoop()
+    timeout = QTimer()
+    timeout.setSingleShot(True)
+    timeout.timeout.connect(loop.quit)
+
+    def on_frame(frame) -> None:
+        if frame.isValid():
+            loop.quit()
+
+    sink = player.video.videoSink()
+    sink.videoFrameChanged.connect(on_frame)
+    player.media.errorOccurred.connect(loop.quit)
+    try:
+        player.set_playlist([path], path)
+        timeout.start(5000)
+        if not sink.videoFrame().isValid() and not player.media.errorString():
+            loop.exec()
+        if not sink.videoFrame().isValid():
+            raise RuntimeError(player.media.errorString() or "内置播放器未在限时内解码视频帧")
+        return "video frame decoded"
+    finally:
+        timeout.stop()
+        player.release()
+        player.deleteLater()
 
 
 def _write_sample(path: Path, tone) -> None:
