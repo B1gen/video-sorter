@@ -172,8 +172,9 @@ class MainWindow(QMainWindow):
         self._rescan_button.setEnabled(False)
         self._cancel_button = QPushButton("停止")
         self._cancel_button.setEnabled(False)
-        self._recursive_box = QCheckBox("包含子文件夹")
-        self._recursive_box.setChecked(True)
+        self._new_catalog_button = QPushButton("新建目录")
+        self._new_catalog_button.setEnabled(False)
+        self._new_catalog_button.setToolTip("将当前扫描的文件夹加入已记住的目录")
 
         self._group_combo = QComboBox()
         for key, name, _dimensions in classify.GROUP_MODES:
@@ -197,7 +198,7 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(self._rescan_button)
         layout.addWidget(self._cancel_button)
-        layout.addWidget(self._recursive_box)
+        layout.addWidget(self._new_catalog_button)
         layout.addSpacing(12)
         layout.addWidget(QLabel("分组："))
         layout.addWidget(self._group_combo)
@@ -223,30 +224,31 @@ class MainWindow(QMainWindow):
 
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("文件")
-        open_action = QAction("选择文件夹…", self)
-        open_action.setShortcut(QKeySequence.StandardKey.Open)
-        open_action.triggered.connect(self._choose_folder)
-        file_menu.addAction(open_action)
-
-        rescan_action = QAction("重新扫描", self)
-        rescan_action.setShortcut(QKeySequence.StandardKey.Refresh)
-        rescan_action.triggered.connect(self._rescan)
-        file_menu.addAction(rescan_action)
-        file_menu.addSeparator()
-        catalog_menu = file_menu.addMenu("记住的目录")
-        catalog_menu.addAction("添加目录…", self._choose_catalog_folder)
-        self._open_catalog_action = catalog_menu.addAction("刷新全部目录", self._refresh_catalog)
-        self._auto_catalog_action = QAction("启动时自动刷新", self)
-        self._auto_catalog_action.setCheckable(True)
-        self._auto_catalog_action.toggled.connect(self._set_catalog_auto_refresh)
-        catalog_menu.addAction(self._auto_catalog_action)
-        self._forget_catalog_menu = catalog_menu.addMenu("忘记目录")
-        catalog_menu.aboutToShow.connect(self._update_catalog_menu)
-        file_menu.addSeparator()
         quit_action = QAction("退出", self)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
         file_menu.addAction(quit_action)
+
+        self._catalog_menu = self.menuBar().addMenu("目录")
+        self._catalog_entries: List[QAction] = []
+        self._catalog_separator = self._catalog_menu.addSeparator()
+
+        open_action = self._catalog_menu.addAction("选择文件夹…", self._choose_folder)
+        open_action.setShortcut(QKeySequence.StandardKey.Open)
+        rescan_action = self._catalog_menu.addAction("重新扫描", self._rescan)
+        rescan_action.setShortcut(QKeySequence.StandardKey.Refresh)
+        self._recursive_action = self._catalog_menu.addAction("包含子文件夹")
+        self._recursive_action.setCheckable(True)
+        self._recursive_action.toggled.connect(self._on_recursive_toggled)
+
+        self._catalog_menu.addSeparator()
+        self._catalog_menu.addAction("添加目录…", self._choose_catalog_folder)
+        self._open_catalog_action = self._catalog_menu.addAction("刷新全部目录", self._refresh_catalog)
+        self._auto_catalog_action = self._catalog_menu.addAction("启动时自动刷新")
+        self._auto_catalog_action.setCheckable(True)
+        self._auto_catalog_action.toggled.connect(self._set_catalog_auto_refresh)
+        self._forget_catalog_menu = self._catalog_menu.addMenu("忘记目录")
+        self._catalog_menu.aboutToShow.connect(self._update_catalog_menu)
 
         edit_menu = self.menuBar().addMenu("编辑")
         select_all_action = QAction("全选", self)
@@ -279,7 +281,7 @@ class MainWindow(QMainWindow):
         self._drop_area.pathsDropped.connect(self._start_scan)
         self._rescan_button.clicked.connect(self._rescan)
         self._cancel_button.clicked.connect(self._scanner.cancel)
-        self._recursive_box.toggled.connect(self._on_recursive_toggled)
+        self._new_catalog_button.clicked.connect(self._remember_current_folders)
         self._group_combo.currentIndexChanged.connect(self._on_group_changed)
         self._sort_combo.currentIndexChanged.connect(self._on_sort_changed)
         self._desc_box.toggled.connect(self._on_sort_changed)
@@ -335,14 +337,37 @@ class MainWindow(QMainWindow):
         folders = self._catalog_folders()
         start_dir = folders[-1] if folders else self._settings.value("last_dir", "", type=str)
         folder = QFileDialog.getExistingDirectory(self, "选择要记住的目录", start_dir)
-        if not folder:
-            return
-        path = Path(folder).resolve()
-        if any(Path(saved).resolve() == path for saved in folders):
-            self.statusBar().showMessage("该目录已记住", 5000)
-            return
-        self._save_catalog_folders([*folders, str(path)])
-        self._refresh_catalog()
+        if folder and self._remember_folders([Path(folder)]):
+            self._refresh_catalog()
+
+    def _remember_current_folders(self) -> None:
+        self._remember_folders([path for path in self._roots if path.is_dir()])
+
+    def _remember_folders(self, paths: Sequence[Path]) -> bool:
+        if not paths:
+            return False
+        folders = self._catalog_folders()
+        known = {Path(folder).resolve() for folder in folders}
+        added = 0
+        for path in paths:
+            resolved = path.resolve()
+            if resolved not in known:
+                folders.append(str(resolved))
+                known.add(resolved)
+                added += 1
+        if not added:
+            self.statusBar().showMessage("所选目录已记住", 5000)
+            return False
+        self._save_catalog_folders(folders)
+        self.statusBar().showMessage("已记住 {} 个目录".format(added), 5000)
+        return True
+
+    def _open_catalog_folder(self, folder: str) -> None:
+        path = Path(folder)
+        if path.is_dir():
+            self._start_scan([path])
+        else:
+            self.statusBar().showMessage("记住的目录不可用：" + folder, 12000)
 
     def _refresh_catalog(self) -> None:
         paths = [Path(folder) for folder in self._catalog_folders()]
@@ -371,11 +396,25 @@ class MainWindow(QMainWindow):
         self._auto_catalog_action.setChecked(
             self._settings.value("catalog_auto_refresh", False, type=bool)
         )
+        for action in self._catalog_entries:
+            self._catalog_menu.removeAction(action)
+            action.deleteLater()
+        self._catalog_entries.clear()
         self._forget_catalog_menu.clear()
         self._forget_catalog_menu.setEnabled(bool(folders))
+        if not folders:
+            action = QAction("暂无已记住的目录", self._catalog_menu)
+            action.setEnabled(False)
+            self._catalog_menu.insertAction(self._catalog_separator, action)
+            self._catalog_entries.append(action)
         for folder in folders:
-            action = self._forget_catalog_menu.addAction(folder.replace("&", "&&"))
-            action.triggered.connect(lambda _checked=False, saved=folder: self._forget_catalog(saved))
+            label = folder.replace("&", "&&")
+            entry = QAction(label, self._catalog_menu)
+            entry.triggered.connect(lambda _checked=False, saved=folder: self._open_catalog_folder(saved))
+            self._catalog_menu.insertAction(self._catalog_separator, entry)
+            self._catalog_entries.append(entry)
+            forget = self._forget_catalog_menu.addAction(label)
+            forget.triggered.connect(lambda _checked=False, saved=folder: self._forget_catalog(saved))
 
     def _rescan(self) -> None:
         if self._roots:
@@ -399,9 +438,10 @@ class MainWindow(QMainWindow):
         self._tree_timer.start()
         self._rescan_button.setEnabled(True)
         self._cancel_button.setEnabled(True)
+        self._new_catalog_button.setEnabled(False)
         self._progress.setVisible(True)
         self._progress.setRange(0, 0)
-        self._scanner.start(roots, self._recursive_box.isChecked())
+        self._scanner.start(roots, self._recursive_action.isChecked())
 
     def _on_video_ready(self, info: VideoInfo, image) -> None:
         self._pending.append((info, image))
@@ -433,6 +473,7 @@ class MainWindow(QMainWindow):
         self._flush_pending()
         self._rebuild_tree()
         self._cancel_button.setEnabled(False)
+        self._new_catalog_button.setEnabled(completed and any(path.is_dir() for path in self._roots))
         self._progress.setVisible(False)
         self._update_status(finished=True, completed=completed)
 
@@ -661,7 +702,7 @@ class MainWindow(QMainWindow):
         self._moving = False
 
     def _on_files_moved(self, pairs: List[Tuple[Path, Path]]) -> None:
-        recursive = self._recursive_box.isChecked()
+        recursive = self._recursive_action.isChecked()
         in_model = {id(item) for item in self._model.items()}
         by_path = dict(self._moved_out)
         by_path.update({mover.path_key(item.info.path): item for item in self._model.items()})
@@ -750,9 +791,9 @@ class MainWindow(QMainWindow):
         if geometry is not None:
             self.restoreGeometry(geometry)
         recursive = self._settings.value("recursive", True, type=bool)
-        self._recursive_box.blockSignals(True)
-        self._recursive_box.setChecked(recursive)
-        self._recursive_box.blockSignals(False)
+        self._recursive_action.blockSignals(True)
+        self._recursive_action.setChecked(recursive)
+        self._recursive_action.blockSignals(False)
 
         group_mode = self._settings.value("group_mode", classify.GROUP_MODES[0][0])
         index = self._group_combo.findData(group_mode)
