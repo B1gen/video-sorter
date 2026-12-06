@@ -145,9 +145,9 @@ def _check_window() -> str:
 def _check_player(path: Path) -> str:
     from PySide6.QtCore import QEventLoop, QTimer
 
-    from .ui.player import PlayerPage
+    from .ui.player import PlayerWindow
 
-    player = PlayerPage()
+    player = PlayerWindow()
     loop = QEventLoop()
     timeout = QTimer()
     timeout.setSingleShot(True)

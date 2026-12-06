@@ -1,29 +1,27 @@
-"""VideoSorter's local-file playback page."""
+"""VideoSorter's local-file playback window."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Sequence
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QHBoxLayout, QLabel, QListWidget, QPushButton,
-    QSlider, QVBoxLayout, QWidget,
+    QSlider, QStyle, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..classify import format_duration
 
 
-class PlayerPage(QWidget):
-    backRequested = Signal()
-    escapeRequested = Signal()
-    fullscreenRequested = Signal()
-
+class PlayerWindow(QWidget):
     def __init__(self, parent=None) -> None:
-        super().__init__(parent)
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("VideoSorter 播放器")
+        self.resize(960, 600)
         self._paths: list[Path] = []
         self._audio = QAudioOutput(self)
         self._audio.setVolume(0.7)
@@ -57,9 +55,15 @@ class PlayerPage(QWidget):
         self.media.positionChanged.connect(self._position_changed)
         self.media.seekableChanged.connect(self._seek.setEnabled)
 
-        self._play = self._button("播放", self._toggle_play)
-        self._previous = self._button("上一个", lambda: self._step(-1))
-        self._next = self._button("下一个", lambda: self._step(1))
+        self._play = self._transport_button(
+            QStyle.StandardPixmap.SP_MediaPlay, "播放", self._toggle_play
+        )
+        self._previous = self._transport_button(
+            QStyle.StandardPixmap.SP_MediaSkipBackward, "上一个", lambda: self._step(-1)
+        )
+        self._next = self._transport_button(
+            QStyle.StandardPixmap.SP_MediaSkipForward, "下一个", lambda: self._step(1)
+        )
         self._mute = QCheckBox("静音")
         self._mute.toggled.connect(self._audio.setMuted)
         volume = QSlider(Qt.Orientation.Horizontal)
@@ -91,12 +95,13 @@ class PlayerPage(QWidget):
         self.media.errorOccurred.connect(self._show_error)
 
         header = QHBoxLayout()
-        header.addWidget(self._button("返回列表", self.backRequested.emit))
+        header.addWidget(self._button("返回列表", self.close))
         header.addWidget(self._title, 1)
-        queue_button = self._button("播放列表", self._queue.setVisible)
-        queue_button.setCheckable(True)
-        queue_button.setChecked(True)
-        header.addWidget(queue_button)
+        self._queue_button = QPushButton("收起播放列表")
+        self._queue_button.setCheckable(True)
+        self._queue_button.setChecked(True)
+        self._queue_button.toggled.connect(self._toggle_queue)
+        header.addWidget(self._queue_button)
         stage = QHBoxLayout()
         stage.addWidget(self.video, 1)
         stage.addWidget(self._queue)
@@ -110,7 +115,7 @@ class PlayerPage(QWidget):
         ):
             controls.addWidget(widget)
         controls.addStretch(1)
-        self._fullscreen = self._button("全屏", self.fullscreenRequested.emit)
+        self._fullscreen = self._button("全屏", self._toggle_fullscreen)
         controls.addWidget(self._fullscreen)
 
         layout = QVBoxLayout(self)
@@ -124,8 +129,8 @@ class PlayerPage(QWidget):
             ("Left", lambda: self._skip(-5000)),
             ("Right", lambda: self._skip(5000)),
             ("M", self._mute.toggle),
-            ("F", self.fullscreenRequested.emit),
-            ("Escape", self.escapeRequested.emit),
+            ("F", self._toggle_fullscreen),
+            ("Escape", self._on_escape),
         ):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -148,13 +153,43 @@ class PlayerPage(QWidget):
         self.media.stop()
         self.media.setSource(QUrl())
 
-    def set_fullscreen(self, active: bool) -> None:
-        self._fullscreen.setText("退出全屏" if active else "全屏")
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.release()
+        super().closeEvent(event)
+        if self.isFullScreen():
+            self._toggle_fullscreen()
+
+    def _toggle_fullscreen(self) -> None:
+        self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)
+        self._fullscreen.setText("退出全屏" if self.isFullScreen() else "全屏")
+
+    def _on_escape(self) -> None:
+        if self.isFullScreen():
+            self._toggle_fullscreen()
+        else:
+            self.close()
+
+    def _toggle_queue(self, visible: bool) -> None:
+        self._queue.setVisible(visible)
+        self._queue_button.setText("收起播放列表" if visible else "展开播放列表")
 
     def _button(self, label, callback) -> QPushButton:
         button = QPushButton(label)
         button.clicked.connect(callback)
         return button
+
+    def _transport_button(self, icon, label: str, callback) -> QToolButton:
+        button = QToolButton()
+        button.setIconSize(QSize(22, 22))
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        button.clicked.connect(callback)
+        self._set_transport_icon(button, icon, label)
+        return button
+
+    def _set_transport_icon(self, button: QToolButton, icon, label: str) -> None:
+        button.setIcon(self.style().standardIcon(icon))
+        button.setToolTip(label)
+        button.setAccessibleName(label)
 
     def _load_row(self, row: int) -> None:
         if not 0 <= row < len(self._paths):
@@ -184,9 +219,10 @@ class PlayerPage(QWidget):
             self.media.setPosition(max(0, min(self.media.duration(), target)))
 
     def _update_play_button(self, state) -> None:
-        self._play.setText(
-            "暂停" if state == QMediaPlayer.PlaybackState.PlayingState else "播放"
-        )
+        if state == QMediaPlayer.PlaybackState.PlayingState:
+            self._set_transport_icon(self._play, QStyle.StandardPixmap.SP_MediaPause, "暂停")
+        else:
+            self._set_transport_icon(self._play, QStyle.StandardPixmap.SP_MediaPlay, "播放")
 
     def _media_status_changed(self, status) -> None:
         if status != QMediaPlayer.MediaStatus.EndOfMedia:
