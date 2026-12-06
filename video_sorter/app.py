@@ -29,8 +29,6 @@ def main(argv: List[str] = None) -> int:
     initial = [Path(arg) for arg in argv[1:] if Path(arg).exists()]
     if initial:
         window.open_paths(initial)
-    else:
-        window.refresh_startup_catalog()
 
     return app.exec()
 

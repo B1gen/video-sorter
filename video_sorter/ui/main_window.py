@@ -244,9 +244,6 @@ class MainWindow(QMainWindow):
         self._catalog_menu.addSeparator()
         self._catalog_menu.addAction("添加目录…", self._choose_catalog_folder)
         self._open_catalog_action = self._catalog_menu.addAction("刷新全部目录", self._refresh_catalog)
-        self._auto_catalog_action = self._catalog_menu.addAction("启动时自动刷新")
-        self._auto_catalog_action.setCheckable(True)
-        self._auto_catalog_action.toggled.connect(self._set_catalog_auto_refresh)
         self._forget_catalog_menu = self._catalog_menu.addMenu("忘记目录")
         self._catalog_menu.aboutToShow.connect(self._update_catalog_menu)
 
@@ -318,10 +315,6 @@ class MainWindow(QMainWindow):
         if folder:
             self._start_scan([Path(folder)])
 
-    def refresh_startup_catalog(self) -> None:
-        if self._settings.value("catalog_auto_refresh", False, type=bool):
-            self._refresh_catalog()
-
     def _catalog_folders(self) -> List[str]:
         folders = self._settings.value("catalog_folders")
         if folders is None:
@@ -378,24 +371,14 @@ class MainWindow(QMainWindow):
             missing = [str(path) for path in paths if path not in available]
             self.statusBar().showMessage("记住的目录不可用：" + "、".join(missing), 12000)
 
-    def _set_catalog_auto_refresh(self, checked: bool) -> None:
-        self._settings.setValue("catalog_auto_refresh", checked)
-
     def _forget_catalog(self, folder: str) -> None:
         folders = self._catalog_folders()
         folders.remove(folder)
         self._save_catalog_folders(folders)
-        if not folders:
-            self._auto_catalog_action.setChecked(False)
-            self._settings.remove("catalog_auto_refresh")
 
     def _update_catalog_menu(self) -> None:
         folders = self._catalog_folders()
         self._open_catalog_action.setEnabled(bool(folders))
-        self._auto_catalog_action.setEnabled(bool(folders))
-        self._auto_catalog_action.setChecked(
-            self._settings.value("catalog_auto_refresh", False, type=bool)
-        )
         for action in self._catalog_entries:
             self._catalog_menu.removeAction(action)
             action.deleteLater()
