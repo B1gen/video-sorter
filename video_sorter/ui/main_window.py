@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSplitter,
+    QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -52,7 +53,7 @@ from .list_model import (
     item_size,
 )
 from .move_controller import MoveController
-from .player import PlayerWindow
+from .player import PlayerPage
 
 FLUSH_INTERVAL_MS = 150
 TREE_REFRESH_MS = 600
@@ -87,7 +88,11 @@ class MainWindow(QMainWindow):
         )
 
         self._build_ui()
-        self._player_window: Optional[PlayerWindow] = None
+        self._pages = QStackedWidget(self)
+        self._library_page = self.takeCentralWidget()
+        self._pages.addWidget(self._library_page)
+        self.setCentralWidget(self._pages)
+        self._player_page: Optional[PlayerPage] = None
         self._build_menu()
         self._connect_signals()
         self._restore_settings()
@@ -226,6 +231,14 @@ class MainWindow(QMainWindow):
 
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("文件")
+        open_action = file_menu.addAction("选择文件夹…", self._choose_folder)
+        open_action.setShortcut(QKeySequence.StandardKey.Open)
+        rescan_action = file_menu.addAction("重新扫描", self._rescan)
+        rescan_action.setShortcut(QKeySequence.StandardKey.Refresh)
+        self._recursive_action = file_menu.addAction("包含子文件夹")
+        self._recursive_action.setCheckable(True)
+        self._recursive_action.toggled.connect(self._on_recursive_toggled)
+        file_menu.addSeparator()
         quit_action = QAction("退出", self)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
@@ -234,16 +247,6 @@ class MainWindow(QMainWindow):
         self._catalog_menu = self.menuBar().addMenu("目录")
         self._catalog_entries: List[QAction] = []
         self._catalog_separator = self._catalog_menu.addSeparator()
-
-        open_action = self._catalog_menu.addAction("选择文件夹…", self._choose_folder)
-        open_action.setShortcut(QKeySequence.StandardKey.Open)
-        rescan_action = self._catalog_menu.addAction("重新扫描", self._rescan)
-        rescan_action.setShortcut(QKeySequence.StandardKey.Refresh)
-        self._recursive_action = self._catalog_menu.addAction("包含子文件夹")
-        self._recursive_action.setCheckable(True)
-        self._recursive_action.toggled.connect(self._on_recursive_toggled)
-
-        self._catalog_menu.addSeparator()
         self._catalog_menu.addAction("添加目录…", self._choose_catalog_folder)
         self._open_catalog_action = self._catalog_menu.addAction("刷新全部目录", self._refresh_catalog)
         self._forget_catalog_menu = self._catalog_menu.addMenu("忘记目录")
@@ -412,6 +415,7 @@ class MainWindow(QMainWindow):
         roots = [Path(root) for root in roots if Path(root).exists()]
         if not roots:
             return
+        self._return_to_library()
         self._scanner.cancel()
         self._roots = list(roots)
         self._settings.setValue("last_dir", str(roots[0]))
@@ -548,12 +552,16 @@ class MainWindow(QMainWindow):
         self._settings.setValue("builtin_player", enabled)
         if enabled:
             self.statusBar().showMessage("选中视频后按空格或双击，即可打开内置播放器", 6000)
-        elif self._player_window is not None:
-            self._player_window.close()
+        else:
+            self._return_to_library()
 
     def _play_in_app(self, item: VideoItem) -> None:
-        if self._player_window is None:
-            self._player_window = PlayerWindow(self)
+        if self._player_page is None:
+            self._player_page = PlayerPage(self._pages)
+            self._player_page.backRequested.connect(self._return_to_library)
+            self._player_page.fullscreenRequested.connect(self._toggle_player_fullscreen)
+            self._player_page.escapeRequested.connect(self._player_escape)
+            self._pages.addWidget(self._player_page)
         selected_rows = self._view.selectionModel().selectedRows()
         selected = [index.data(ITEM_ROLE).info.path for index in sorted(
             selected_rows, key=lambda index: index.row()
@@ -566,14 +574,27 @@ class MainWindow(QMainWindow):
                 self._proxy.index(row, 0).data(ITEM_ROLE).info.path
                 for row in range(self._proxy.rowCount())
             ]
-        if self._player_window.isMinimized():
-            self._player_window.setWindowState(
-                self._player_window.windowState() & ~Qt.WindowState.WindowMinimized
-            )
-        self._player_window.show()
-        self._player_window.raise_()
-        self._player_window.activateWindow()
-        self._player_window.set_playlist(list(dict.fromkeys(queue)), path)
+        self._pages.setCurrentWidget(self._player_page)
+        self._player_page.set_playlist(list(dict.fromkeys(queue)), path)
+
+    def _toggle_player_fullscreen(self) -> None:
+        self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)
+        self._player_page.set_fullscreen(self.isFullScreen())
+
+    def _player_escape(self) -> None:
+        if self.isFullScreen():
+            self._toggle_player_fullscreen()
+        else:
+            self._return_to_library()
+
+    def _return_to_library(self) -> None:
+        if self._player_page is None or self._pages.currentWidget() is not self._player_page:
+            return
+        if self.isFullScreen():
+            self._toggle_player_fullscreen()
+        self._player_page.release()
+        self._pages.setCurrentWidget(self._library_page)
+        self._view.setFocus()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
         kind = event.type()
@@ -847,8 +868,7 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        if self._player_window is not None:
-            self._player_window.close()
+        self._return_to_library()
         self._settings.setValue("geometry", self.saveGeometry())
         self._flush_timer.stop()
         self._tree_timer.stop()

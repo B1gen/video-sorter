@@ -1,27 +1,44 @@
-"""VideoSorter's local-file playback window."""
+"""VideoSorter's local-file playback page."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Sequence
 
-from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QPoint, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QPolygon, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QHBoxLayout, QLabel, QListWidget, QPushButton,
-    QSlider, QStyle, QToolButton, QVBoxLayout, QWidget,
+    QSlider, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..classify import format_duration
 
 
-class PlayerWindow(QWidget):
+_ICON_BUTTON_STYLE = """
+QToolButton {
+    background-color: #232c3b;
+    border: 1px solid #566378;
+    border-radius: 7px;
+    min-width: 38px;
+    min-height: 34px;
+}
+QToolButton:hover { background-color: #364660; }
+QToolButton:checked, QToolButton:pressed { background-color: #254e80; }
+QToolButton:focus { border: 2px solid #9accff; }
+QToolButton:disabled { background-color: #28303d; border-color: #414b5b; }
+"""
+
+
+class PlayerPage(QWidget):
+    backRequested = Signal()
+    fullscreenRequested = Signal()
+    escapeRequested = Signal()
+
     def __init__(self, parent=None) -> None:
-        super().__init__(parent, Qt.WindowType.Window)
-        self.setWindowTitle("VideoSorter 播放器")
-        self.resize(960, 600)
+        super().__init__(parent)
         self._paths: list[Path] = []
         self._audio = QAudioOutput(self)
         self._audio.setVolume(0.7)
@@ -55,14 +72,14 @@ class PlayerWindow(QWidget):
         self.media.positionChanged.connect(self._position_changed)
         self.media.seekableChanged.connect(self._seek.setEnabled)
 
-        self._play = self._transport_button(
-            QStyle.StandardPixmap.SP_MediaPlay, "播放", self._toggle_play
+        self._play = self._icon_button(
+            "play", "播放", self._toggle_play
         )
-        self._previous = self._transport_button(
-            QStyle.StandardPixmap.SP_MediaSkipBackward, "上一个", lambda: self._step(-1)
+        self._previous = self._icon_button(
+            "previous", "上一个", lambda: self._step(-1)
         )
-        self._next = self._transport_button(
-            QStyle.StandardPixmap.SP_MediaSkipForward, "下一个", lambda: self._step(1)
+        self._next = self._icon_button(
+            "next", "下一个", lambda: self._step(1)
         )
         self._mute = QCheckBox("静音")
         self._mute.toggled.connect(self._audio.setMuted)
@@ -95,9 +112,9 @@ class PlayerWindow(QWidget):
         self.media.errorOccurred.connect(self._show_error)
 
         header = QHBoxLayout()
-        header.addWidget(self._button("返回列表", self.close))
+        header.addWidget(self._button("返回列表", self.backRequested.emit))
         header.addWidget(self._title, 1)
-        self._queue_button = QPushButton("收起播放列表")
+        self._queue_button = self._icon_button("collapse", "收起播放列表")
         self._queue_button.setCheckable(True)
         self._queue_button.setChecked(True)
         self._queue_button.toggled.connect(self._toggle_queue)
@@ -115,7 +132,7 @@ class PlayerWindow(QWidget):
         ):
             controls.addWidget(widget)
         controls.addStretch(1)
-        self._fullscreen = self._button("全屏", self._toggle_fullscreen)
+        self._fullscreen = self._button("全屏", self.fullscreenRequested.emit)
         controls.addWidget(self._fullscreen)
 
         layout = QVBoxLayout(self)
@@ -129,8 +146,8 @@ class PlayerWindow(QWidget):
             ("Left", lambda: self._skip(-5000)),
             ("Right", lambda: self._skip(5000)),
             ("M", self._mute.toggle),
-            ("F", self._toggle_fullscreen),
-            ("Escape", self._on_escape),
+            ("F", self.fullscreenRequested.emit),
+            ("Escape", self.escapeRequested.emit),
         ):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -153,41 +170,33 @@ class PlayerWindow(QWidget):
         self.media.stop()
         self.media.setSource(QUrl())
 
-    def closeEvent(self, event) -> None:  # noqa: N802
-        self.release()
-        super().closeEvent(event)
-        if self.isFullScreen():
-            self._toggle_fullscreen()
-
-    def _toggle_fullscreen(self) -> None:
-        self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)
-        self._fullscreen.setText("退出全屏" if self.isFullScreen() else "全屏")
-
-    def _on_escape(self) -> None:
-        if self.isFullScreen():
-            self._toggle_fullscreen()
-        else:
-            self.close()
+    def set_fullscreen(self, active: bool) -> None:
+        self._fullscreen.setText("退出全屏" if active else "全屏")
 
     def _toggle_queue(self, visible: bool) -> None:
         self._queue.setVisible(visible)
-        self._queue_button.setText("收起播放列表" if visible else "展开播放列表")
+        if visible:
+            self._set_icon(self._queue_button, "collapse", "收起播放列表")
+        else:
+            self._set_icon(self._queue_button, "expand", "展开播放列表")
 
     def _button(self, label, callback) -> QPushButton:
         button = QPushButton(label)
         button.clicked.connect(callback)
         return button
 
-    def _transport_button(self, icon, label: str, callback) -> QToolButton:
+    def _icon_button(self, icon: str, label: str, callback=None) -> QToolButton:
         button = QToolButton()
         button.setIconSize(QSize(22, 22))
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        button.clicked.connect(callback)
-        self._set_transport_icon(button, icon, label)
+        button.setStyleSheet(_ICON_BUTTON_STYLE)
+        if callback is not None:
+            button.clicked.connect(callback)
+        self._set_icon(button, icon, label)
         return button
 
-    def _set_transport_icon(self, button: QToolButton, icon, label: str) -> None:
-        button.setIcon(self.style().standardIcon(icon))
+    def _set_icon(self, button: QToolButton, icon: str, label: str) -> None:
+        button.setIcon(_player_icon(icon))
         button.setToolTip(label)
         button.setAccessibleName(label)
 
@@ -220,9 +229,9 @@ class PlayerWindow(QWidget):
 
     def _update_play_button(self, state) -> None:
         if state == QMediaPlayer.PlaybackState.PlayingState:
-            self._set_transport_icon(self._play, QStyle.StandardPixmap.SP_MediaPause, "暂停")
+            self._set_icon(self._play, "pause", "暂停")
         else:
-            self._set_transport_icon(self._play, QStyle.StandardPixmap.SP_MediaPlay, "播放")
+            self._set_icon(self._play, "play", "播放")
 
     def _media_status_changed(self, status) -> None:
         if status != QMediaPlayer.MediaStatus.EndOfMedia:
@@ -277,3 +286,40 @@ class PlayerWindow(QWidget):
                 combo.addItem(text, index)
             combo.setCurrentIndex(max(0, combo.findData(active)))
             combo.setEnabled(bool(tracks))
+
+
+def _player_icon(symbol: str) -> QIcon:
+    icon = QIcon()
+    for mode, color in ((QIcon.Mode.Normal, "#ffffff"), (QIcon.Mode.Disabled, "#a6b1c2")):
+        pixmap = QPixmap(44, 44)
+        pixmap.setDevicePixelRatio(2)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        ink = QColor(color)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(ink)
+        if symbol == "pause":
+            painter.drawRoundedRect(6, 4, 4, 14, 1, 1)
+            painter.drawRoundedRect(12, 4, 4, 14, 1, 1)
+        elif symbol == "play":
+            painter.drawPolygon(QPolygon([QPoint(7, 4), QPoint(18, 11), QPoint(7, 18)]))
+        elif symbol in ("previous", "next"):
+            if symbol == "previous":
+                painter.translate(22, 0)
+                painter.scale(-1, 1)
+            painter.drawPolygon(QPolygon([QPoint(4, 4), QPoint(14, 11), QPoint(4, 18)]))
+            painter.drawRoundedRect(15, 4, 3, 14, 1, 1)
+        else:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            pen = QPen(ink)
+            pen.setWidthF(1.7)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.drawRoundedRect(2, 4, 18, 14, 2, 2)
+            painter.drawLine(13, 4, 13, 18)
+            outer, tip = (6, 9) if symbol == "collapse" else (9, 6)
+            painter.drawPolyline(QPolygon([QPoint(outer, 8), QPoint(tip, 11), QPoint(outer, 14)]))
+        painter.end()
+        icon.addPixmap(pixmap, mode)
+    return icon
