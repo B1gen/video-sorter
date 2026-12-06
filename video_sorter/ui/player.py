@@ -5,16 +5,57 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Sequence
 
-from PySide6.QtCore import QPoint, QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QPolygon, QShortcut
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QMouseEvent, QPainter, QPen, QPixmap, QPolygon, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QLabel, QListWidget, QPushButton,
+    QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QListWidget, QPushButton,
     QSlider, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..classify import format_duration
+
+
+class _VideoSurface(QVideoWidget):
+    clicked = Signal()
+    doubleClicked = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._click_timer.timeout.connect(self.clicked)
+        self._double_click_release = False
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._double_click_release = False
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mouseReleaseEvent(event)
+            return
+        if not self._double_click_release and self.rect().contains(event.position().toPoint()):
+            self._click_timer.start(QApplication.doubleClickInterval())
+        self._double_click_release = False
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mouseDoubleClickEvent(event)
+            return
+        self._click_timer.stop()
+        self._double_click_release = True
+        event.accept()
+        self.doubleClicked.emit()
+
+    def cancel_pending_click(self) -> None:
+        self._click_timer.stop()
 
 
 class PlayerPage(QWidget):
@@ -29,7 +70,9 @@ class PlayerPage(QWidget):
         self._audio.setVolume(0.7)
         self.media = QMediaPlayer(self)
         self.media.setAudioOutput(self._audio)
-        self.video = QVideoWidget()
+        self.video = _VideoSurface()
+        self.video.clicked.connect(self._toggle_play)
+        self.video.doubleClicked.connect(self.fullscreenRequested)
         self.video.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.video.setStyleSheet("background: black")
         self.media.setVideoOutput(self.video)
@@ -153,6 +196,7 @@ class PlayerPage(QWidget):
         self.video.setFocus()
 
     def release(self) -> None:
+        self.video.cancel_pending_click()
         self.media.stop()
         self.media.setSource(QUrl())
 
@@ -198,6 +242,7 @@ class PlayerPage(QWidget):
     def _load_row(self, row: int) -> None:
         if not 0 <= row < len(self._paths):
             return
+        self.video.cancel_pending_click()
         path = self._paths[row]
         self._title.setText(path.name)
         self._status.hide()
