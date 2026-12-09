@@ -25,7 +25,7 @@ jobs:
         with:
           version: '6.8.3'
           arch: win64_mingw
-          modules: qtmultimedia
+          modules: qtmultimedia qtimageformats
           tools: 'tools_mingw1310,qt.tools.win64_mingw1310'
           add-tools-to-path: true
           cache: true
@@ -84,7 +84,7 @@ jobs:
           Copy-Item native/README.md "$dist/README.md"
           $sdkBin = (Get-Command windeployqt.exe).Source | Split-Path
           foreach ($plugin in @("platforms/qwindows.dll", "platforms/qoffscreen.dll",
-            "multimedia/ffmpegmediaplugin.dll", "imageformats/qjpeg.dll", "sqldrivers/qsqlite.dll")) {
+            "multimedia/ffmpegmediaplugin.dll", "imageformats/qjpeg.dll", "imageformats/qwebp.dll", "sqldrivers/qsqlite.dll")) {
             $source = Join-Path (Split-Path $sdkBin) "plugins/$plugin"
             $target = Join-Path $dist $plugin
             if (-not (Test-Path $target)) {
@@ -120,6 +120,7 @@ jobs:
           $env:PATH = (($env:PATH -split ';') | Where-Object { $_ -ne $qtBin -and $_ -ne $ffmpegBin }) -join ';'
           Remove-Item Env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
           $env:QT_QPA_PLATFORM = "offscreen"
+          $env:VIDEOSORTER_REQUIRE_WEBP = "1"
           $env:QT_FFMPEG_DECODING_HW_DEVICE_TYPES = ","
           $runtime = Join-Path $env:LOCALAPPDATA "VideoSorter/Runtime/$env:PACKAGE_ID"
           $marker = Join-Path $runtime "runtime.ready"

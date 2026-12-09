@@ -3,75 +3,135 @@
 #include <QBuffer>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QImageWriter>
+#include <QLockFile>
 #include <QRegularExpression>
 #include <QSaveFile>
 
 namespace {
 constexpr int jpegQuality = 70;
+constexpr int webpQuality = 75;
 const QString encodingKey = QStringLiteral("VideoSorterThumbnail");
-const QString encodingVersion = QStringLiteral("jpeg-70-v1");
+const QString encodingVersion = QStringLiteral("webp-or-jpeg-v1");
 
-bool writeJpeg(QIODevice &destination, const QImage &image) {
-    QImageWriter writer(&destination, "jpeg");
-    writer.setQuality(jpegQuality);
-    writer.setOptimizedWrite(true);
-    writer.setText(encodingKey, encodingVersion);
-    return writer.write(image);
-}
+bool webpAvailable() {
+    static const bool available = QImageWriter::supportedImageFormats().contains("webp") &&
+        QImageReader::supportedImageFormats().contains("webp");
+    return available;
 }
 
-bool saveThumbnail(const QString &path, const QImage &image) {
-    QSaveFile file(path);
-    return file.open(QIODevice::WriteOnly) && writeJpeg(file, image) && file.commit();
-}
-
-ThumbnailCompression compactThumbnails(const QString &cacheDir, const Cancellation &cancel) {
-    const QString directory = QDir(cacheDir).filePath("thumbs");
-    if (QFileInfo(directory).isSymLink())
+QByteArray encode(const QImage &image, const QByteArray &format) {
+    QByteArray data;
+    QBuffer buffer(&data);
+    if (!buffer.open(QIODevice::WriteOnly))
         return {};
+    QImageWriter writer(&buffer, format);
+    if (format == "jpeg") {
+        writer.setQuality(jpegQuality);
+        writer.setOptimizedWrite(true);
+        if (webpAvailable())
+            writer.setText(encodingKey, encodingVersion);
+    } else {
+        writer.setQuality(webpQuality);
+    }
+    return writer.write(image) ? data : QByteArray{};
+}
+
+bool writeAtomically(const QString &path, const QByteArray &data) {
+    QSaveFile output(path);
+    return !data.isEmpty() && output.open(QIODevice::WriteOnly) &&
+        output.write(data) == data.size() && output.commit();
+}
+
+QString thumbnailDirectory(const QString &cacheDir) {
+    return QDir(cacheDir).filePath("thumbs");
+}
+
+QString migrationMarker(const QString &directory) {
+    return QDir(directory).filePath(".webp-migration-v1");
+}
+
+QImage readLegacyThumbnail(const QString &path) {
+    QImageReader reader(path, "jpeg");
+    const QSize size = reader.size();
+    if (!size.isValid() || size.width() > 352 || size.height() > 352 ||
+        reader.text(encodingKey) == encodingVersion)
+        return {};
+    return reader.read();
+}
+}
+
+QString saveThumbnail(const QString &stem, const QImage &image) {
+    const QByteArray jpeg = encode(image, "jpeg");
+    const QByteArray webp = webpAvailable() ? encode(image, "webp") : QByteArray{};
+    if (!webp.isEmpty() && (jpeg.isEmpty() || webp.size() < jpeg.size())) {
+        const QString path = stem + ".webp";
+        if (writeAtomically(path, webp))
+            return path;
+    }
+    const QString path = stem + ".jpg";
+    return writeAtomically(path, jpeg) ? path : QString{};
+}
+
+QString alternateThumbnailPath(const QString &path) {
+    return path.endsWith(".jpg") ? path.chopped(4) + ".webp" : QString{};
+}
+
+bool thumbnailMigrationNeeded(const QString &cacheDir) {
+    const QString directory = thumbnailDirectory(cacheDir);
+    const QFileInfo info(directory);
+    return webpAvailable() && info.isDir() && !info.isSymLink() &&
+        !QFileInfo::exists(migrationMarker(directory));
+}
+
+ThumbnailMigration migrateThumbnails(const QString &cacheDir, const Cancellation &cancel) {
+    ThumbnailMigration result;
+    if (cancel || !thumbnailMigrationNeeded(cacheDir))
+        return result;
+    const QString directory = thumbnailDirectory(cacheDir);
+    QLockFile lock(QDir(directory).filePath(".webp-migration.lock"));
+    if (!lock.tryLock(0) || QFileInfo::exists(migrationMarker(directory)))
+        return result;
+
+    bool finished = true;
     const QRegularExpression cacheFilename(QStringLiteral("^[a-f0-9]{64}\\.jpg$"));
     QDirIterator files(directory, {"*.jpg"}, QDir::Files | QDir::NoSymLinks);
-    ThumbnailCompression result;
     while (!cancel && files.hasNext()) {
         const QFileInfo file = files.nextFileInfo();
         if (!cacheFilename.match(file.fileName()).hasMatch())
             continue;
-        QImage image;
-        {
-            QImageReader reader(file.absoluteFilePath(), "jpeg");
-            if (reader.text(encodingKey) == encodingVersion)
-                continue;
-            const QSize size = reader.size();
-            if (!size.isValid() || size.width() > 352 || size.height() > 352) {
-                ++result.failed;
-                continue;
-            }
-            image = reader.read();
-        }
-
-        QByteArray encoded;
-        QBuffer buffer(&encoded);
-        if (image.isNull() || !buffer.open(QIODevice::WriteOnly) || !writeJpeg(buffer, image)) {
-            ++result.failed;
+        const QString original = file.absoluteFilePath();
+        const qint64 originalSize = file.size();
+        const QDateTime modified = file.lastModified();
+        const QImage image = readLegacyThumbnail(original);
+        if (image.isNull())
+            continue;
+        const QString target = alternateThumbnailPath(original);
+        const QByteArray encoded = encode(image, "webp");
+        if (encoded.isEmpty()) {
+            finished = false;
             continue;
         }
-        const qint64 originalSize = file.size();
         if (encoded.size() >= originalSize || cancel)
             continue;
-        const QFileInfo current(file.absoluteFilePath());
-        if (current.isSymLink() || current.size() != originalSize ||
-            current.lastModified() != file.lastModified())
+        const QFileInfo current(original);
+        if (current.isSymLink() || current.size() != originalSize || current.lastModified() != modified) {
+            finished = false;
             continue;
-        QSaveFile output(file.absoluteFilePath());
-        if (!output.open(QIODevice::WriteOnly) || output.write(encoded) != encoded.size() || !output.commit()) {
-            ++result.failed;
+        }
+        // Existing index entries still point at the old extension. Save the
+        // alternate first, so viewers can find it before removing the JPEG.
+        if (!writeAtomically(target, encoded) || !QFile::remove(original)) {
+            finished = false;
             continue;
         }
         ++result.changed;
         result.savedBytes += originalSize - encoded.size();
     }
+    if (finished && !cancel)
+        writeAtomically(migrationMarker(directory), "done\n");
     return result;
 }

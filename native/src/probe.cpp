@@ -247,9 +247,8 @@ Video probeVideo(Video video, const QString &cacheDir, const Cancellation &cance
             const auto key = QString::fromLatin1(QCryptographicHash::hash(
                 (pathKey(video.path) + ':' + QString::number(video.stamp) + ':' +
                  QString::number(video.bytes)).toUtf8(), QCryptographicHash::Sha256).toHex());
-            const QString target = QDir(cacheDir).filePath("thumbs/" + key + ".jpg");
-            if (saveThumbnail(target, image))
-                video.thumbnail = target;
+            const QString stem = QDir(cacheDir).filePath("thumbs/" + key);
+            video.thumbnail = saveThumbnail(stem, image);
         }
     }
     if (!cancel)

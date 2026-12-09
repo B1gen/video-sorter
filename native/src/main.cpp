@@ -11,7 +11,6 @@
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QIcon>
-#include <QImageWriter>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QListWidget>
@@ -145,7 +144,7 @@ bool checkThumbnailCompression(const QString &cacheDir) {
     if (!QDir().mkpath(cache.filePath("thumbs")))
         return false;
     const QString legacy = cache.filePath("thumbs/" + QString(64, 'a') + ".jpg");
-    const QString current = cache.filePath("thumbs/" + QString(64, 'b') + ".jpg");
+    const QString currentStem = cache.filePath("thumbs/" + QString(64, 'b'));
     const QString ignored = cache.filePath("thumbs/manual.jpg");
     const QString alreadySmall = cache.filePath("thumbs/" + QString(64, 'c') + ".jpg");
     QImage sample(352, 198, QImage::Format_RGB32);
@@ -154,34 +153,39 @@ bool checkThumbnailCompression(const QString &cacheDir) {
         for (int x = 0; x < sample.width(); ++x)
             line[x] = qRgb((x * 17 + y * 3) % 256, (x * 5 + y * 11) % 256, (x ^ y) % 256);
     }
-    if (!sample.save(legacy, "jpeg", 84) || !sample.save(ignored, "jpeg", 84) ||
-        !saveThumbnail(current, sample))
-        return false;
-
-    QImage solid(8, 8, QImage::Format_RGB32);
+    QImage solid(sample.size(), QImage::Format_RGB32);
     solid.fill(Qt::black);
-    {
-        QImageWriter smallWriter(alreadySmall, "jpeg");
-        smallWriter.setQuality(70);
-        smallWriter.setOptimizedWrite(true);
-        if (!smallWriter.write(solid))
-            return false;
-    }
-    const qint64 smallSize = QFileInfo(alreadySmall).size();
-
-    const Cancellation active{false};
-    const qint64 oldSize = QFileInfo(legacy).size();
-    const qint64 currentSize = QFileInfo(current).size();
-    const auto first = compactThumbnails(cacheDir, active);
-    const QImage compressed(legacy);
-    if (first.changed != 1 || first.failed != 0 || first.savedBytes <= 0 ||
-        oldSize - QFileInfo(legacy).size() != first.savedBytes ||
-        QFileInfo(current).size() != currentSize || QFileInfo(ignored).size() != oldSize ||
-        QFileInfo(alreadySmall).size() != smallSize ||
-        compressed.size() != sample.size())
+    if (!sample.save(legacy, "jpeg", 84) || !sample.save(ignored, "jpeg", 84) ||
+        !sample.save(alreadySmall, "jpeg", 5))
         return false;
-    const auto again = compactThumbnails(cacheDir, active);
-    return again.changed == 0 && again.failed == 0 && again.savedBytes == 0;
+
+    const QString current = saveThumbnail(currentStem, solid);
+    if (current.isEmpty() || QImage(current).size() != solid.size())
+        return false;
+    if (!thumbnailMigrationNeeded(cacheDir))
+        return !qEnvironmentVariableIsSet("VIDEOSORTER_REQUIRE_WEBP") && current.endsWith(".jpg");
+    if (!current.endsWith(".webp"))
+        return false;
+
+    const Cancellation cancelled{true};
+    if (migrateThumbnails(cacheDir, cancelled).changed || !thumbnailMigrationNeeded(cacheDir))
+        return false;
+
+    const qint64 oldSize = QFileInfo(legacy).size();
+    const qint64 smallSize = QFileInfo(alreadySmall).size();
+    const qint64 currentSize = QFileInfo(current).size();
+    const Cancellation active{false};
+    const auto first = migrateThumbnails(cacheDir, active);
+    const QString alternate = alternateThumbnailPath(legacy);
+    const QFileInfo smallFile(alreadySmall);
+    const QFileInfo smallResult(smallFile.exists() ? alreadySmall : alternateThumbnailPath(alreadySmall));
+    if (first.changed < 1 || first.savedBytes <= 0 || QFileInfo::exists(legacy) ||
+        !smallResult.exists() || smallResult.size() > smallSize ||
+        QFileInfo(current).size() != currentSize || QFileInfo(ignored).size() != oldSize ||
+        QImage(alternate).size() != sample.size() || thumbnailMigrationNeeded(cacheDir))
+        return false;
+    const auto again = migrateThumbnails(cacheDir, active);
+    return again.changed == 0 && again.savedBytes == 0;
 }
 
 int selfTest(const QString &sample) {

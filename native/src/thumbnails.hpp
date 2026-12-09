@@ -2,11 +2,12 @@
 
 #include "library.hpp"
 
-struct ThumbnailCompression {
+struct ThumbnailMigration {
     qsizetype changed = 0;
-    qsizetype failed = 0;
     qint64 savedBytes = 0;
 };
 
-bool saveThumbnail(const QString &path, const QImage &image);
-ThumbnailCompression compactThumbnails(const QString &cacheDir, const Cancellation &cancel);
+QString saveThumbnail(const QString &stem, const QImage &image);
+QString alternateThumbnailPath(const QString &path);
+bool thumbnailMigrationNeeded(const QString &cacheDir);
+ThumbnailMigration migrateThumbnails(const QString &cacheDir, const Cancellation &cancel);

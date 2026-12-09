@@ -10,9 +10,9 @@
 
 ## 从源码构建
 
-需要 C++20 编译器、CMake 3.21+、Qt 6.8+（Widgets、Concurrent、Sql、Multimedia、MultimediaWidgets，含 SQLite 驱动），以及 FFmpeg 7 或更新版本的开发头文件和链接库（avformat、avcodec、avutil、swscale）。Linux 上可通过 pkg-config 发现 FFmpeg；也可在 CMake 中指定 `FFMPEG_ROOT`。
+需要 C++20 编译器、CMake 3.21+、Qt 6.8+（Widgets、Concurrent、Sql、Multimedia、MultimediaWidgets，含 SQLite 驱动和用于 WebP 缩略图的 Qt Image Formats 插件），以及 FFmpeg 7 或更新版本的开发头文件和链接库（avformat、avcodec、avutil、swscale）。Linux 上可通过 pkg-config 发现 FFmpeg；也可在 CMake 中指定 `FFMPEG_ROOT`。
 
-Linux（Debian 13 的开发包对应 `qt6-base-dev`、`qt6-multimedia-dev`、`libqt6sql6-sqlite`、`libavformat-dev`、`libavcodec-dev`、`libavutil-dev`、`libswscale-dev`）：
+Linux（Debian 13 的开发包对应 `qt6-base-dev`、`qt6-multimedia-dev`、`qt6-image-formats-plugins`、`libqt6sql6-sqlite`、`libavformat-dev`、`libavcodec-dev`、`libavutil-dev`、`libswscale-dev`）：
 
 ```sh
 cmake -S native -B build-native -DCMAKE_BUILD_TYPE=Release

@@ -159,7 +159,12 @@ public:
         painter->fillRect(stage, QColor("#111720"));
         if (!video.thumbnail.isEmpty()) {
             if (!thumbnails.contains(video.thumbnail)) {
-                const QPixmap frame(video.thumbnail);
+                QPixmap frame(video.thumbnail);
+                if (frame.isNull()) {
+                    const QString alternate = alternateThumbnailPath(video.thumbnail);
+                    if (!alternate.isEmpty())
+                        frame.load(alternate);
+                }
                 thumbnails.insert(video.thumbnail, new QPixmap(frame.isNull() ? frame :
                     frame.scaled(stage.size(), Qt::KeepAspectRatio, Qt::SmoothTransformation)));
             }
@@ -367,7 +372,7 @@ Window::Window(QString directory)
     edit->addAction("全选", QKeySequence::SelectAll, list, &QListView::selectAll);
     edit->addAction("移动到…", QKeySequence("Ctrl+M"), this, [this]{ moveSelection(); });
     undoAction = edit->addAction("撤销移动", QKeySequence::Undo, this, [this] {
-        if (!scanning && !moving && !compacting && !undo.empty()) {
+        if (!scanning && !moving && !undo.empty()) {
             auto reversed = undo;
             std::reverse(reversed.begin(), reversed.end());
             for (auto &pair : reversed)
@@ -399,7 +404,6 @@ Window::Window(QString directory)
         QDir().mkpath(cacheDir);
         QDesktopServices::openUrl(QUrl::fromLocalFile(cacheDir));
     });
-    tools->addAction("压缩缩略图缓存", this, &Window::compressThumbnailCache);
     tools->addAction("清空缩略图缓存", this, [this]{
         if (scanning || moving || !threads.empty()) {
             report("请等后台任务结束后再清空缓存");
@@ -513,6 +517,7 @@ Window::Window(QString directory)
     });
     restoreGeometry(settings.value("geometry").toByteArray());
     rebuildGroups();
+    QTimer::singleShot(1200, this, &Window::startThumbnailMigration);
 }
 
 Window::~Window() {
@@ -520,6 +525,7 @@ Window::~Window() {
         settings.setValue("geometry", saveGeometry());
     if (cancellation)
         cancellation->store(true);
+    thumbnailMigrationCancelled.store(true);
     for (auto *thread : std::as_const(threads))
         thread->wait();
     clearPreview();
@@ -530,10 +536,7 @@ Window::~Window() {
 void Window::open(const QStringList &paths) {
     if (paths.empty() || moving)
         return;
-    if (compacting) {
-        report("请等待缩略图压缩结束，或先点「停止」");
-        return;
-    }
+    thumbnailMigrationCancelled.store(true);
     const QStringList requested = paths;
     const bool keepList = requested == roots && model->rowCountFast() > 0;
     const bool includeSubfolders = recursive->isChecked();
@@ -591,6 +594,7 @@ void Window::open(const QStringList &paths) {
             if (generation != token)
                 return;
             scanning = false;
+            QTimer::singleShot(1200, this, &Window::startThumbnailMigration);
             stopButton->setEnabled(false);
             rememberButton->setEnabled(std::any_of(roots.cbegin(), roots.cend(), [](const QString &path) {
                 return QFileInfo(path).isDir();
@@ -888,7 +892,7 @@ void Window::reveal(const QString &path) {
 }
 
 void Window::moveSelection(const QString &destination) {
-    if (scanning || moving || compacting) {
+    if (scanning || moving) {
         report("请先结束当前后台任务");
         return;
     }
@@ -945,6 +949,7 @@ void Window::moveSelection(const QString &destination) {
 void Window::runMoves(QList<QPair<QString, QString>> plan, bool undoing) {
     clearPreview();
     showLibrary();
+    thumbnailMigrationCancelled.store(true);
     moving = true;
     stopButton->setEnabled(true);
     progress->setRange(0, int(plan.size()));
@@ -967,6 +972,7 @@ void Window::runMoves(QList<QPair<QString, QString>> plan, bool undoing) {
         }
         QMetaObject::invokeMethod(this, [this, completed = std::move(completed), failures, undoing, cancel] {
             moving = false;
+            QTimer::singleShot(1200, this, &Window::startThumbnailMigration);
             stopButton->setEnabled(false);
             progress->hide();
             if (undoing) {
@@ -993,36 +999,24 @@ void Window::runMoves(QList<QPair<QString, QString>> plan, bool undoing) {
     thread->start();
 }
 
-void Window::compressThumbnailCache() {
-    if (scanning || moving || !threads.empty()) {
-        report("请等后台任务结束后再压缩缓存");
+void Window::startThumbnailMigration() {
+    if (scanning || moving || thumbnailMigration || !thumbnailMigrationNeeded(cacheDir))
         return;
-    }
-    compacting = true;
-    cancellation = std::make_shared<Cancellation>(false);
-    stopButton->setEnabled(true);
-    progress->setRange(0, 0);
-    progress->show();
-    report("正在压缩缩略图缓存…");
-    auto *thread = QThread::create([this, cancel = cancellation] {
-        const ThumbnailCompression result = compactThumbnails(cacheDir, *cancel);
-        QMetaObject::invokeMethod(this, [this, result, cancel] {
-            compacting = false;
-            stopButton->setEnabled(false);
-            progress->hide();
-            QString summary = QString("已压缩 %1 张缩略图，节省 %2")
-                                  .arg(result.changed).arg(formatBytes(result.savedBytes));
-            if (*cancel)
-                summary = "已停止。 " + summary;
-            if (result.failed)
-                summary += QString(" · %1 张无法处理").arg(result.failed);
-            report(summary);
-        }, Qt::QueuedConnection);
+    thumbnailMigrationCancelled.store(false);
+    auto *thread = QThread::create([this] {
+        migrateThumbnails(cacheDir, thumbnailMigrationCancelled);
     });
+    thumbnailMigration = thread;
     thread->setParent(this);
     threads.insert(thread);
-    connect(thread, &QThread::finished, this, [this, thread]{ threads.remove(thread); thread->deleteLater(); });
-    thread->start();
+    connect(thread, &QThread::finished, this, [this, thread] {
+        threads.remove(thread);
+        thread->deleteLater();
+        thumbnailMigration = nullptr;
+        if (thumbnailMigrationCancelled && !scanning && !moving)
+            QTimer::singleShot(1200, this, &Window::startThumbnailMigration);
+    });
+    thread->start(QThread::LowPriority);
 }
 
 void Window::stop() {
