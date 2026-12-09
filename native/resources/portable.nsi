@@ -1,5 +1,4 @@
 Unicode true
-Target amd64-unicode
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 

@@ -97,11 +97,8 @@ jobs:
         shell: pwsh
         run: |
           $makensis = Join-Path ${env:ProgramFiles(x86)} "NSIS/makensis.exe"
-          $nsisVersion = if (Test-Path $makensis) {
-            [regex]::Match((& $makensis /VERSION), '\d+\.\d+').Value
-          }
-          if (-not $nsisVersion -or [version]$nsisVersion -lt [version]"3.11") {
-            choco upgrade nsis --yes --no-progress
+          if (-not (Test-Path $makensis)) {
+            choco install nsis --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $packageId = "$env:VERSION-$($env:GITHUB_SHA.Substring(0, 12))"
