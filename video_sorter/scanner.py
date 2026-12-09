@@ -20,16 +20,25 @@ BATCH_INTERVAL = 0.2
 
 
 class _WalkThread(QThread):
+    snapshotReady = Signal(list)
     batch = Signal(list)
     walkFinished = Signal(int)
 
-    def __init__(self, roots: Sequence[Path], recursive: bool, cancel: threading.Event) -> None:
+    def __init__(
+        self, roots: Sequence[Path], recursive: bool, cancel: threading.Event,
+        cache: Optional[ThumbnailCache] = None,
+    ) -> None:
         super().__init__()
         self._roots = list(roots)
         self._recursive = recursive
         self._cancel = cancel
+        self._cache = cache
 
     def run(self) -> None:
+        if self._cache is not None and not self._cancel.is_set():
+            snapshot = self._cache.load_snapshot(self._roots, self._recursive)
+            if snapshot and not self._cancel.is_set():
+                self.snapshotReady.emit(snapshot)
         total = 0
         pending: List[Path] = []
         last_flush = time.monotonic()
@@ -126,15 +135,15 @@ class _ProbeTask(QRunnable):
             info = VideoInfo(path=self._path, error="解析失败：{}".format(exc))
             image = None
         info.modified_at = modified_at
-        if stat is not None:
-            self._cache.store(info, image, expected_stat=stat)
+        thumb_path = self._cache.store(info, image, expected_stat=stat) if stat is not None else None
         if not self._cancel.is_set():
-            self._signals.ready.emit(self._cancel, info, image)
+            self._signals.ready.emit(self._cancel, info, thumb_path or image)
 
 
 class ScanController(QObject):
     """把遍历、解码、进度汇总成界面可以直接消费的几个信号。"""
 
+    snapshotReady = Signal(list)
     videoReady = Signal(object, object)
     progress = Signal(int, int)
     started = Signal()
@@ -161,6 +170,9 @@ class ScanController(QObject):
         self._done = 0
         self._walk_complete = False
         self._running = False
+        self._roots: Sequence[Path] = ()
+        self._recursive = False
+        self._snapshot_entries: list[tuple[VideoInfo, Optional[Path]]] = []
 
     @property
     def is_running(self) -> bool:
@@ -173,10 +185,14 @@ class ScanController(QObject):
         self._done = 0
         self._walk_complete = False
         self._running = True
+        self._roots = list(roots)
+        self._recursive = recursive
+        self._snapshot_entries.clear()
         self.started.emit()
         self.progress.emit(0, 0)
 
-        self._walker = _WalkThread(roots, recursive, self._cancel)
+        self._walker = _WalkThread(roots, recursive, self._cancel, self._cache)
+        self._walker.snapshotReady.connect(self._on_snapshot_ready)
         self._walker.batch.connect(self._on_batch)
         self._walker.walkFinished.connect(self._on_walk_finished)
         self._walker.start()
@@ -198,6 +214,10 @@ class ScanController(QObject):
             self._walker.wait(3000)
         self._pool.clear()
         self._pool.waitForDone(3000)
+
+    def _on_snapshot_ready(self, entries: list) -> None:
+        if self.sender() is self._walker and self._running:
+            self.snapshotReady.emit(entries)
 
     def _on_batch(self, paths: List[Path]) -> None:
         if self.sender() is not self._walker or not self._running:
@@ -227,6 +247,7 @@ class ScanController(QObject):
         if cancel is not self._cancel or not self._running:
             return
         self._done += 1
+        self._snapshot_entries.append((info, image if isinstance(image, Path) else None))
         self.videoReady.emit(info, image)
         if self._done % BATCH_SIZE == 0 or self._done == self._total:
             self.progress.emit(self._done, self._total)
@@ -235,6 +256,8 @@ class ScanController(QObject):
     def _maybe_finish(self) -> None:
         if self._running and self._walk_complete and self._done >= self._total:
             self._running = False
+            self._cache.store_snapshot(self._roots, self._recursive, self._snapshot_entries)
+            self._snapshot_entries.clear()
             self.scanFinished.emit(True)
 
 

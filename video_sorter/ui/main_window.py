@@ -73,6 +73,7 @@ class MainWindow(QMainWindow):
         self._roots: List[Path] = []
         self._pending: List[Tuple[VideoInfo, object]] = []
         self._error_count = 0
+        self._showing_snapshot = False
         self._scan_progress: Tuple[int, int] = (0, 0)
         self._preview = HoverPreview(self)
         self._hover_index = QPersistentModelIndex()
@@ -311,6 +312,7 @@ class MainWindow(QMainWindow):
         self._preview.frameReady.connect(self._on_preview_frame)
         self._mover.filesMoved.connect(self._on_files_moved)
         self._mover.message.connect(lambda text: self._show_status_message(text, 8000))
+        self._scanner.snapshotReady.connect(self._on_catalog_snapshot)
         self._scanner.videoReady.connect(self._on_video_ready)
         self._scanner.progress.connect(self._on_progress)
         self._scanner.scanFinished.connect(self._on_scan_finished)
@@ -426,6 +428,7 @@ class MainWindow(QMainWindow):
         self._drop_area.set_message(_roots_message(roots))
 
         self._pending.clear()
+        self._showing_snapshot = False
         self._moved_out.clear()
         self._error_count = 0
         self._model.clear()
@@ -439,25 +442,45 @@ class MainWindow(QMainWindow):
         self._progress.setRange(0, 0)
         self._scanner.start(roots, self._recursive_action.isChecked())
 
-    def _on_video_ready(self, info: VideoInfo, image) -> None:
-        self._pending.append((info, image))
-        if info.error:
+    def _on_catalog_snapshot(self, entries: list) -> None:
+        self._showing_snapshot = True
+        self._flush_timer.stop()
+        self._tree_timer.stop()
+        self._error_count = sum(bool(info.error) for info, _ in entries)
+        self._model.add_many([self._video_item(info, thumbnail) for info, thumbnail in entries])
+        self._rebuild_tree()
+        self._update_status()
+
+    def _on_video_ready(self, info: VideoInfo, thumbnail) -> None:
+        self._pending.append((info, thumbnail))
+        if info.error and not self._showing_snapshot:
             self._error_count += 1
 
     def _flush_pending(self) -> None:
-        if not self._pending:
+        if not self._pending or self._showing_snapshot:
             return
-        batch = [
-            VideoItem(
-                info=info,
-                labels=classify.labels_for(info),
-                image=thumbnail if not isinstance(thumbnail, Path) else None,
-                thumbnail_path=thumbnail if isinstance(thumbnail, Path) else None,
-            )
-            for info, thumbnail in self._pending
-        ]
+        self._model.add_many([self._video_item(info, thumb) for info, thumb in self._pending])
         self._pending.clear()
-        self._model.add_many(batch)
+
+    def _video_item(self, info: VideoInfo, thumbnail) -> VideoItem:
+        return VideoItem(
+            info=info,
+            labels=classify.labels_for(info),
+            image=thumbnail if not isinstance(thumbnail, Path) else None,
+            thumbnail_path=thumbnail if isinstance(thumbnail, Path) else None,
+        )
+
+    def _apply_catalog_refresh(self) -> None:
+        known = {item.info.path: item for item in self._model.items()}
+        updated = []
+        for info, thumb in self._pending:
+            item = known.get(info.path)
+            if item is None or item.info != info:
+                item = self._video_item(info, thumb)
+            updated.append(item)
+        self._error_count = sum(bool(item.info.error) for item in updated)
+        if len(updated) != len(known) or any(known.get(item.info.path) is not item for item in updated):
+            self._model.replace_all(updated)
 
     def _on_progress(self, done: int, total: int) -> None:
         if total <= 0:
@@ -471,6 +494,11 @@ class MainWindow(QMainWindow):
     def _on_scan_finished(self, completed: bool) -> None:
         self._flush_timer.stop()
         self._tree_timer.stop()
+        if self._showing_snapshot:
+            if completed:
+                self._apply_catalog_refresh()
+            self._pending.clear()
+            self._showing_snapshot = False
         self._flush_pending()
         self._rebuild_tree()
         self._cancel_button.setEnabled(False)

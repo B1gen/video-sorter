@@ -90,3 +90,59 @@ def test_legacy_disk_cache_is_reused(tmp_path):
     info, thumbnail = cache.lookup(path, stat)
     assert info.width == 320
     assert thumbnail == cache._file(legacy_key, "jpg")
+
+
+def test_saved_list_appears_before_background_refresh(monkeypatch, tmp_path):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from video_sorter.ui import main_window
+
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(main_window, "QSettings", lambda *_: settings)
+
+    folder = tmp_path / "videos"
+    folder.mkdir()
+    (folder / "old.mp4").write_bytes(b"old")
+    gate = Event()
+
+    def fake_probe(path, *_):
+        if path.name == "new.mp4":
+            gate.wait(5)
+        return probe.ProbeResult(VideoInfo(path, width=320, has_audio=False))
+
+    def wait_for(condition):
+        for _ in range(200):
+            app.processEvents()
+            if condition():
+                return
+            QTest.qWait(15)
+        assert condition()
+
+    monkeypatch.setattr(probe, "probe", fake_probe)
+    window = main_window.MainWindow()
+    window._cache.root = tmp_path / "cache"
+    try:
+        window.open_paths([folder])
+        wait_for(lambda: not window._scanner.is_running)
+        assert [item.info.name for item in window._model.items()] == ["old.mp4"]
+    finally:
+        window.close()
+
+    (folder / "old.mp4").unlink()
+    (folder / "new.mp4").write_bytes(b"new")
+    window = main_window.MainWindow()
+    window._cache.root = tmp_path / "cache"
+    try:
+        window.open_paths([folder])
+        wait_for(lambda: window._model.rowCount() == 1)
+        assert window._scanner.is_running
+        assert [item.info.name for item in window._model.items()] == ["old.mp4"]
+        gate.set()
+        wait_for(lambda: not window._scanner.is_running)
+        assert [item.info.name for item in window._model.items()] == ["new.mp4"]
+    finally:
+        gate.set()
+        window.close()

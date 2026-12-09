@@ -126,8 +126,11 @@ class VideoListModel(QAbstractListModel):
         self.endInsertRows()
 
     def clear(self) -> None:
+        self.replace_all(())
+
+    def replace_all(self, items: Sequence[VideoItem]) -> None:
         self.beginResetModel()
-        self._items = []
+        self._items = list(items)
         self.endResetModel()
 
     def items(self) -> List[VideoItem]:

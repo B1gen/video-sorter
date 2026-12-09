@@ -10,9 +10,9 @@ from collections import OrderedDict
 from os import stat_result
 from threading import Lock
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional, Sequence, Tuple
 
-from PySide6.QtCore import QStandardPaths
+from PySide6.QtCore import QIODevice, QSaveFile, QStandardPaths
 from PySide6.QtGui import QImage
 
 from .models import VideoInfo
@@ -97,17 +97,17 @@ class ThumbnailCache:
         thumbnail: Optional[QImage | Path],
         *,
         expected_stat: Optional[stat_result] = None,
-    ) -> None:
+    ) -> Optional[Path]:
         if not self.enabled:
-            return
+            return None
         try:
             stat = info.path.stat()
         except OSError:
-            return
+            return None
         if expected_stat is not None and (
             stat.st_mtime_ns != expected_stat.st_mtime_ns or stat.st_size != expected_stat.st_size
         ):
-            return
+            return None
         key = self._key(info.path, stat)
         meta_file = self._file(key, "json")
         thumb_file = self._file(key, "jpg")
@@ -121,8 +121,57 @@ class ThumbnailCache:
                 thumbnail.save(str(thumb_file), "JPG", 85)
             meta_file.write_text(json.dumps(data), "utf-8")
         except OSError:
-            return
+            return None
         self._remember(key, (data, thumb_file))
+        return thumb_file
+
+    def _snapshot_file(self, roots: Sequence[Path], recursive: bool) -> Path:
+        locations = sorted({os.path.normcase(os.path.abspath(root)) for root in roots})
+        settings = json.dumps([locations, recursive, self.thumb_width, self.thumb_height, CACHE_VERSION])
+        key = hashlib.sha256(settings.encode("utf-8")).hexdigest()
+        return self.root / "catalogs" / f"{key}.json"
+
+    def load_snapshot(
+        self, roots: Sequence[Path], recursive: bool
+    ) -> Optional[list[Tuple[VideoInfo, Optional[Path]]]]:
+        if not self.enabled:
+            return None
+        try:
+            with self._snapshot_file(roots, recursive).open(encoding="utf-8") as stream:
+                entries = json.load(stream)
+            result = []
+            for filename, modified_at, data, thumbnail in entries:
+                info = VideoInfo.from_dict(Path(filename), data)
+                info.modified_at = modified_at
+                result.append((info, Path(thumbnail) if thumbnail is not None else None))
+            return result
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+
+    def store_snapshot(
+        self,
+        roots: Sequence[Path],
+        recursive: bool,
+        entries: Sequence[Tuple[VideoInfo, Optional[Path]]],
+    ) -> None:
+        if not self.enabled:
+            return
+        target = self._snapshot_file(roots, recursive)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        data = [
+            (str(info.path), info.modified_at, info.to_dict(), str(thumb) if thumb is not None else None)
+            for info, thumb in entries
+        ]
+        payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        output = QSaveFile(str(target))
+        if output.open(QIODevice.OpenModeFlag.WriteOnly):
+            if output.write(payload) == len(payload):
+                output.commit()
+            else:
+                output.cancelWriting()
 
     def clear(self) -> None:
         with self._lock:
