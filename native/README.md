@@ -4,7 +4,7 @@
 
 ## Windows 下载
 
-Windows x64 ZIP 解压后双击 `VideoSorterNative.exe`。同目录的 DLL 和插件子目录是程序运行所需文件。原生版使用单独的缓存和设置，首次打开目录会建立新索引，识别结果会分批显示，并尝试读取旧版保存的目录列表。
+下载 Windows x64 的 `VideoSorter.exe` 后直接双击。首次启动时，EXE 会将组件放入 `%LOCALAPPDATA%\VideoSorter\Runtime` 下的版本目录，后续启动会复用这些组件。原生版使用单独的缓存和设置，首次打开目录会建立新索引，识别结果会分批显示，并尝试读取旧版保存的目录列表。
 
 正常启动时显示空白页。通过拖入文件、选择文件夹或点击保存的目录打开视频库。已有索引时先从 SQLite 读取列表，后台再核对文件大小和修改时间。只有新增或改变的文件进入并行解码队列。缩略图按可见范围读取。可用「视图 → 内置播放器模式」开启主窗口内播放。
 
@@ -29,7 +29,7 @@ cmake --build build-native-win --parallel
 ctest --test-dir build-native-win --output-on-failure
 ```
 
-分发文件夹版时，用 Qt 的 `windeployqt` 部署 Qt DLL 和插件，并将与本程序链接版本匹配的 FFmpeg DLL 放在程序旁边。GitHub Releases 的 Windows ZIP 已包含所需文件。
+Windows 分发时，先用 Qt 的 `windeployqt` 部署 Qt DLL、插件和匹配的 FFmpeg DLL，再用 [portable.nsi](resources/portable.nsi) 打包成单个 EXE。GitHub Actions 会验证首次启动和再次启动。
 
 ## 验证和计时
 

@@ -12,6 +12,7 @@
 #include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QListWidget>
 #include <QMediaPlayer>
 #include <QSlider>
 #include <QVideoFrame>
@@ -22,6 +23,7 @@
 #include <QTextStream>
 #include <QTimer>
 #include <QThread>
+#include <QToolButton>
 #include <QStyleFactory>
 
 namespace {
@@ -40,6 +42,33 @@ bool checkPlayback(const QString &filename) {
     player.resize(960, 540);
     player.show();
     player.open({QFileInfo(filename).absoluteFilePath()}, 0);
+    auto control = [&player](const QString &name) -> QToolButton * {
+        for (auto *button : player.findChildren<QToolButton *>())
+            if (button->accessibleName() == name)
+                return button;
+        return nullptr;
+    };
+    auto *playlist = player.findChild<QListWidget *>();
+    auto *playlistButton = control("收起播放列表");
+    auto *fullscreenButton = control("全屏");
+    if (!playlist || !playlistButton || !fullscreenButton ||
+        playlistButton->icon().isNull() || fullscreenButton->icon().isNull())
+        return false;
+    const QImage expanded = playlistButton->icon().pixmap(22, 22).toImage();
+    const QImage enter = fullscreenButton->icon().pixmap(22, 22).toImage();
+    playlistButton->click();
+    if (!playlist->isHidden() || playlistButton->accessibleName() != "展开播放列表" ||
+        playlistButton->icon().pixmap(22, 22).toImage() == expanded)
+        return false;
+    playlistButton->click();
+    if (playlist->isHidden())
+        return false;
+    player.setFullscreen(true);
+    if (fullscreenButton->accessibleName() != "退出全屏" ||
+        fullscreenButton->icon().pixmap(22, 22).toImage() == enter)
+        return false;
+    player.setFullscreen(false);
+
     auto *media = player.findChild<QMediaPlayer *>();
     auto *view = player.findChild<QVideoWidget *>();
     QSlider *slider = nullptr;

@@ -10,7 +10,7 @@
 
 ## 快速开始
 
-从 [GitHub Releases](https://github.com/B1gen/video-sorter/releases/latest) 下载 **Windows x64 ZIP**，解压到一个文件夹，然后运行 `VideoSorterNative.exe`。安装包已包含运行所需的组件。
+从 [GitHub Releases](https://github.com/B1gen/video-sorter/releases/latest) 下载 **`VideoSorter.exe`**（Windows x64）后直接双击运行。首次启动会自动准备运行组件，之后复用同一版本的组件缓存。
 
 2.x 使用 C++20 和 Qt，直接调用 FFmpeg 解码，并用 SQLite 保存目录索引。首次打开目录时会建立索引，下次打开可先浏览上次保存的视频列表，再等待后台完成增量核对。
 

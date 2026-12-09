@@ -93,10 +93,29 @@ jobs:
             }
           }
 
+      - name: Build the single-file EXE
+        shell: pwsh
+        run: |
+          $makensis = Join-Path ${env:ProgramFiles(x86)} "NSIS/makensis.exe"
+          $nsisVersion = if (Test-Path $makensis) {
+            [regex]::Match((& $makensis /VERSION), '\d+\.\d+').Value
+          }
+          if (-not $nsisVersion -or [version]$nsisVersion -lt [version]"3.11") {
+            choco upgrade nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $packageId = "$env:VERSION-$($env:GITHUB_SHA.Substring(0, 12))"
+          "PACKAGE_ID=$packageId" >> $env:GITHUB_ENV
+          $payload = (Resolve-Path "dist/VideoSorter").Path
+          $icon = (Resolve-Path "assets/videosorter-icon.ico").Path
+          $output = Join-Path (Resolve-Path "dist").Path "VideoSorter.exe"
+          & $makensis "/DAPP_VERSION=$env:VERSION" "/DPACKAGE_ID=$packageId" "/DICON_FILE=$icon" "/DPAYLOAD_DIR=$payload" "/DOUTPUT_FILE=$output" "native/resources/portable.nsi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Check packaged app and media playback
         shell: pwsh
         run: |
-          $sample = Join-Path $env:RUNNER_TEMP "playback-sample.mp4"
+          $sample = Join-Path $env:RUNNER_TEMP "playback sample.mp4"
           & "$env:FFMPEG_ROOT/bin/ffmpeg.exe" -hide_banner -loglevel error -f lavfi -i "testsrc2=size=320x180:rate=25:duration=2" -c:v mpeg4 -q:v 4 $sample
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $qtBin = (Get-Command windeployqt.exe).Source | Split-Path
@@ -105,14 +124,23 @@ jobs:
           Remove-Item Env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:QT_FFMPEG_DECODING_HW_DEVICE_TYPES = ","
-          $test = Start-Process -FilePath "dist/VideoSorter/VideoSorterNative.exe" -ArgumentList "--self-test", "`"$sample`"" -Wait -PassThru
-          if ($test.ExitCode -ne 0) { exit $test.ExitCode }
-          Compress-Archive -Path dist/VideoSorter -DestinationPath "dist/VideoSorter-$env:VERSION-Windows-x64.zip"
+          $runtime = Join-Path $env:LOCALAPPDATA "VideoSorter/Runtime/$env:PACKAGE_ID"
+          $marker = Join-Path $runtime "runtime.ready"
+          $arguments = @("--self-test", "`"$sample`"")
+          $first = Start-Process -FilePath "dist/VideoSorter.exe" -ArgumentList $arguments -Wait -PassThru
+          if ($first.ExitCode -ne 0) { exit $first.ExitCode }
+          $firstWrite = (Get-Item $marker).LastWriteTimeUtc
+          $second = Start-Process -FilePath "dist/VideoSorter.exe" -ArgumentList $arguments -Wait -PassThru
+          if ($second.ExitCode -ne 0) { exit $second.ExitCode }
+          if ((Get-Item $marker).LastWriteTimeUtc -ne $firstWrite) {
+            throw "The second launch unpacked the runtime again."
+          }
 
       - uses: actions/upload-artifact@v7
         with:
           name: VideoSorter-windows
-          path: dist/VideoSorter-*-Windows-x64.zip
+          path: dist/VideoSorter.exe
+          compression-level: 0
           if-no-files-found: error
 
   publish:
@@ -140,5 +168,5 @@ jobs:
           else
             gh release create "$tag" --target "$GITHUB_SHA" --draft --title "VideoSorter $VERSION" --notes-file native/release-notes.md
           fi
-          gh release upload "$tag" "VideoSorter-$VERSION-Windows-x64.zip" --clobber
+          gh release upload "$tag" VideoSorter.exe --clobber
           gh release edit "$tag" --draft=false --latest

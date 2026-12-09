@@ -70,6 +70,45 @@ private:
     std::function<void()> doubleClick;
 };
 
+void buttonIcon(QToolButton *button, const QIcon &icon, const QString &name) {
+    button->setIcon(icon);
+    button->setAccessibleName(name);
+    button->setToolTip(name);
+}
+
+enum class ControlGlyph { Playlist, Fullscreen };
+
+QIcon controlIcon(ControlGlyph glyph, bool active) {
+    QPixmap symbol(44, 44);
+    symbol.setDevicePixelRatio(2);
+    symbol.fill(Qt::transparent);
+    QPainter painter(&symbol);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor("#f1f5ff"), 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (glyph == ControlGlyph::Playlist) {
+        for (const int y : {5, 11, 17})
+            painter.drawLine(QPointF(3, y), QPointF(11, y));
+        const qreal arm = active ? 15 : 19;
+        const qreal tip = active ? 19 : 15;
+        const QPointF arrow[] = {{arm, 6.5}, {tip, 11}, {arm, 15.5}};
+        painter.drawPolyline(arrow, 3);
+    } else {
+        const int distance = active ? 3 : 7;
+        const int direction = active ? 1 : -1;
+        for (const int x : {-1, 1})
+            for (const int y : {-1, 1}) {
+                const QPointF corner(11 + x * distance, 11 + y * distance);
+                const QPointF edges[] = {
+                    corner + QPointF(0, y * direction * 4), corner,
+                    corner + QPointF(x * direction * 4, 0)
+                };
+                painter.drawPolyline(edges, 3);
+            }
+    }
+    painter.end();
+    return QIcon(symbol);
+}
+
 void buttonIcon(QToolButton *button, QStyle::StandardPixmap icon, const QString &name) {
     const auto source = button->style()->standardIcon(icon);
     QIcon result;
@@ -85,9 +124,7 @@ void buttonIcon(QToolButton *button, QStyle::StandardPixmap icon, const QString 
             result.addPixmap(symbol, mode);
         }
     }
-    button->setIcon(result);
-    button->setAccessibleName(name);
-    button->setToolTip(name);
+    buttonIcon(button, result, name);
 }
 }
 
@@ -111,7 +148,7 @@ Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this))
     scrub->setSingleShot(true);
     scrub->setInterval(45);
 
-    auto tool = [this](QStyle::StandardPixmap icon, const QString &name, auto action) {
+    auto tool = [this](const auto &icon, const QString &name, auto action) {
         auto *button = new QToolButton;
         button->setIconSize({22,22});
         button->setMinimumSize(40, 34);
@@ -122,20 +159,20 @@ Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this))
     previous = tool(QStyle::SP_MediaSkipBackward, "上一个", [this]{ step(-1); });
     next = tool(QStyle::SP_MediaSkipForward, "下一个", [this]{ step(1); });
     play = tool(QStyle::SP_MediaPlay, "播放", [this]{ togglePlay(); });
-    fullscreen = tool(QStyle::SP_TitleBarMaxButton, "全屏", [this]{ emit fullscreenRequested(); });
+    fullscreen = tool(controlIcon(ControlGlyph::Fullscreen, false), "全屏", [this]{ emit fullscreenRequested(); });
     mute = tool(QStyle::SP_MediaVolume, "静音", [this](bool checked) {
         audio->setMuted(checked);
         buttonIcon(mute, checked ? QStyle::SP_MediaVolumeMuted : QStyle::SP_MediaVolume,
                    checked ? "取消静音" : "静音");
     });
     mute->setCheckable(true);
-    auto *queueButton = tool(QStyle::SP_ArrowRight, "收起播放列表", [this](bool visible) {
+    auto *queueButton = tool(controlIcon(ControlGlyph::Playlist, true), "收起播放列表", [this](bool visible) {
         queue->setVisible(visible);
     });
     queueButton->setCheckable(true);
     queueButton->setChecked(true);
     connect(queueButton, &QToolButton::toggled, this, [queueButton](bool visible) {
-        buttonIcon(queueButton, visible ? QStyle::SP_ArrowRight : QStyle::SP_ArrowLeft,
+        buttonIcon(queueButton, controlIcon(ControlGlyph::Playlist, visible),
                    visible ? "收起播放列表" : "展开播放列表");
     });
     auto *back = new QPushButton("返回列表");
@@ -293,7 +330,7 @@ void Player::release() {
 }
 
 void Player::setFullscreen(bool enabled) {
-    buttonIcon(fullscreen, enabled ? QStyle::SP_TitleBarNormalButton : QStyle::SP_TitleBarMaxButton,
+    buttonIcon(fullscreen, controlIcon(ControlGlyph::Fullscreen, enabled),
                enabled ? "退出全屏" : "全屏");
 }
 
