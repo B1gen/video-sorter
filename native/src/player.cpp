@@ -45,6 +45,7 @@ protected:
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
             leftPressed = true;
+            pressTimestamp = event->timestamp();
             event->accept();
         } else
             QVideoWidget::mousePressEvent(event);
@@ -57,9 +58,18 @@ protected:
             if (click) {
                 // Qt sends a double-click before the second release. Two ordinary
                 // releases are separate clicks, even if the first timer is pending.
-                if (clickTimer.isActive())
+                if (clickTimer.isActive()) {
+                    clickTimer.stop();
                     singleClick();
-                clickTimer.start(QApplication::doubleClickInterval());
+                }
+                // Qt measures the double-click interval between presses. Time
+                // spent holding the button already counts towards that interval.
+                const auto held = static_cast<ulong>(event->timestamp()) - pressTimestamp;
+                const auto interval = static_cast<ulong>(QApplication::doubleClickInterval());
+                if (held < interval)
+                    clickTimer.start(static_cast<int>(interval - held));
+                else
+                    singleClick();
             }
         } else
             QVideoWidget::mouseReleaseEvent(event);
@@ -74,6 +84,7 @@ protected:
     }
 private:
     QTimer clickTimer;
+    ulong pressTimestamp = 0;
     bool leftPressed = false;
     std::function<void()> singleClick;
     std::function<void()> doubleClick;

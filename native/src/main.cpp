@@ -85,19 +85,21 @@ bool checkPlayback(const QString &filename) {
     if (media->playbackState() != QMediaPlayer::PlayingState)
         return false;
 
-    auto mouse = [view](QEvent::Type type) {
+    auto mouse = [view](QEvent::Type type, ulong timestamp) {
         const QPoint point = view->rect().center();
         const Qt::MouseButtons buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
         QMouseEvent event(type, point, view->mapToGlobal(point), Qt::LeftButton, buttons, Qt::NoModifier);
+        event.setTimestamp(timestamp);
         QApplication::sendEvent(view, &event);
     };
-    auto click = [&] {
-        mouse(QEvent::MouseButtonPress);
-        mouse(QEvent::MouseButtonRelease);
+    const ulong doubleClickInterval = QApplication::doubleClickInterval();
+    auto click = [&](ulong held = 0) {
+        mouse(QEvent::MouseButtonPress, 1000);
+        mouse(QEvent::MouseButtonRelease, 1000 + held);
     };
     auto finishDoubleClick = [&] {
-        mouse(QEvent::MouseButtonDblClick);
-        mouse(QEvent::MouseButtonRelease);
+        mouse(QEvent::MouseButtonDblClick, 1000 + doubleClickInterval - 1);
+        mouse(QEvent::MouseButtonRelease, 1000 + doubleClickInterval);
     };
     int fullscreenRequests = 0;
     int playbackChanges = 0;
@@ -105,14 +107,14 @@ bool checkPlayback(const QString &filename) {
     QObject::connect(&player, &Player::fullscreenRequested, &player, [&] {
         player.setFullscreen(++fullscreenRequests % 2 != 0);
     });
-    click();
-    if (!waitUntil([&] { return media->playbackState() == QMediaPlayer::PausedState; }) || fullscreenRequests)
+    click(doubleClickInterval);
+    if (media->playbackState() != QMediaPlayer::PausedState || fullscreenRequests)
         return false;
     click();
     if (!waitUntil([&] { return media->playbackState() == QMediaPlayer::PlayingState; }) || fullscreenRequests)
         return false;
     playbackChanges = 0;
-    click();
+    click(doubleClickInterval / 2);
     finishDoubleClick();
     if (playbackChanges || media->playbackState() != QMediaPlayer::PlayingState || fullscreenRequests != 1)
         return false;
