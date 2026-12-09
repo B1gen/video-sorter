@@ -13,6 +13,7 @@
 #include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QListWidget>
 #include <QMediaPlayer>
 #include <QMouseEvent>
@@ -85,21 +86,26 @@ bool checkPlayback(const QString &filename) {
     if (media->playbackState() != QMediaPlayer::PlayingState)
         return false;
 
-    auto mouse = [view](QEvent::Type type, ulong timestamp) {
+    auto mouse = [view](QEvent::Type type) {
         const QPoint point = view->rect().center();
         const Qt::MouseButtons buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
         QMouseEvent event(type, point, view->mapToGlobal(point), Qt::LeftButton, buttons, Qt::NoModifier);
-        event.setTimestamp(timestamp);
         QApplication::sendEvent(view, &event);
     };
-    const ulong doubleClickInterval = QApplication::doubleClickInterval();
-    auto click = [&](ulong held = 0) {
-        mouse(QEvent::MouseButtonPress, 1000);
-        mouse(QEvent::MouseButtonRelease, 1000 + held);
+    auto click = [&] {
+        mouse(QEvent::MouseButtonPress);
+        mouse(QEvent::MouseButtonRelease);
     };
-    auto finishDoubleClick = [&] {
-        mouse(QEvent::MouseButtonDblClick, 1000 + doubleClickInterval - 1);
-        mouse(QEvent::MouseButtonRelease, 1000 + doubleClickInterval);
+    auto doubleClick = [&] {
+        click();
+        mouse(QEvent::MouseButtonDblClick);
+        mouse(QEvent::MouseButtonRelease);
+    };
+    auto pressSpace = [view] {
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+        QApplication::sendEvent(view, &press);
+        QKeyEvent release(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier);
+        QApplication::sendEvent(view, &release);
     };
     int fullscreenRequests = 0;
     int playbackChanges = 0;
@@ -107,22 +113,19 @@ bool checkPlayback(const QString &filename) {
     QObject::connect(&player, &Player::fullscreenRequested, &player, [&] {
         player.setFullscreen(++fullscreenRequests % 2 != 0);
     });
-    click(doubleClickInterval);
-    if (media->playbackState() != QMediaPlayer::PausedState || fullscreenRequests)
-        return false;
-    click();
-    if (!waitUntil([&] { return media->playbackState() == QMediaPlayer::PlayingState; }) || fullscreenRequests)
-        return false;
-    playbackChanges = 0;
-    click(doubleClickInterval / 2);
-    finishDoubleClick();
+    doubleClick();
     if (playbackChanges || media->playbackState() != QMediaPlayer::PlayingState || fullscreenRequests != 1)
         return false;
-    media->pause();
+    player.activateWindow();
+    view->setFocus();
+    if (!waitUntil([&] { return view->hasFocus(); }))
+        return false;
+    pressSpace();
+    if (media->playbackState() != QMediaPlayer::PausedState)
+        return false;
     playbackChanges = 0;
     click();
-    finishDoubleClick();
-    if (fullscreenRequests != 2)
+    if (fullscreenRequests != 1)
         return false;
     QEventLoop clickWindow;
     QTimer::singleShot(QApplication::doubleClickInterval() + 50, Qt::PreciseTimer,
@@ -130,7 +133,12 @@ bool checkPlayback(const QString &filename) {
     clickWindow.exec();
     if (playbackChanges || media->playbackState() != QMediaPlayer::PausedState)
         return false;
-    media->play();
+    doubleClick();
+    if (playbackChanges || media->playbackState() != QMediaPlayer::PausedState || fullscreenRequests != 2)
+        return false;
+    pressSpace();
+    if (media->playbackState() != QMediaPlayer::PlayingState)
+        return false;
 
     slider->setSliderDown(true);
     slider->setSliderPosition(800);

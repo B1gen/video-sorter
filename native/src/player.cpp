@@ -20,7 +20,6 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVideoWidget>
-#include <QApplication>
 
 #include <algorithm>
 #include <limits>
@@ -29,65 +28,22 @@
 namespace {
 class Surface final : public QVideoWidget {
 public:
-    Surface(std::function<void()> single, std::function<void()> twice)
-        : singleClick(std::move(single)), doubleClick(std::move(twice)) {
+    explicit Surface(std::function<void()> fullscreen)
+        : toggleFullscreen(std::move(fullscreen)) {
         setFocusPolicy(Qt::StrongFocus);
         setStyleSheet("background: black");
-        clickTimer.setSingleShot(true);
-        clickTimer.setTimerType(Qt::PreciseTimer);
-        connect(&clickTimer, &QTimer::timeout, this, [this] { singleClick(); });
-    }
-    void reset() {
-        clickTimer.stop();
-        leftPressed = false;
     }
 protected:
-    void mousePressEvent(QMouseEvent *event) override {
-        if (event->button() == Qt::LeftButton) {
-            leftPressed = true;
-            pressTimestamp = event->timestamp();
-            event->accept();
-        } else
-            QVideoWidget::mousePressEvent(event);
-    }
-    void mouseReleaseEvent(QMouseEvent *event) override {
-        if (event->button() == Qt::LeftButton) {
-            const bool click = std::exchange(leftPressed, false) &&
-                rect().contains(event->position().toPoint());
-            event->accept();
-            if (click) {
-                // Qt sends a double-click before the second release. Two ordinary
-                // releases are separate clicks, even if the first timer is pending.
-                if (clickTimer.isActive()) {
-                    clickTimer.stop();
-                    singleClick();
-                }
-                // Qt measures the double-click interval between presses. Time
-                // spent holding the button already counts towards that interval.
-                const auto held = static_cast<ulong>(event->timestamp()) - pressTimestamp;
-                const auto interval = static_cast<ulong>(QApplication::doubleClickInterval());
-                if (held < interval)
-                    clickTimer.start(static_cast<int>(interval - held));
-                else
-                    singleClick();
-            }
-        } else
-            QVideoWidget::mouseReleaseEvent(event);
-    }
     void mouseDoubleClickEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
-            reset();
             event->accept();
-            doubleClick();
-        } else
+            toggleFullscreen();
+        } else {
             QVideoWidget::mouseDoubleClickEvent(event);
+        }
     }
 private:
-    QTimer clickTimer;
-    ulong pressTimestamp = 0;
-    bool leftPressed = false;
-    std::function<void()> singleClick;
-    std::function<void()> doubleClick;
+    std::function<void()> toggleFullscreen;
 };
 
 void buttonIcon(QToolButton *button, const QIcon &icon, const QString &name) {
@@ -149,10 +105,7 @@ void buttonIcon(QToolButton *button, QStyle::StandardPixmap icon, const QString 
 }
 
 Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this)),
-    audio(new QAudioOutput(this)), surface(new Surface([this] {
-        if (!media->source().isEmpty())
-            togglePlay();
-    }, [this]{ emit fullscreenRequested(); })),
+    audio(new QAudioOutput(this)), surface(new Surface([this]{ emit fullscreenRequested(); })),
     queue(new QListWidget), title(new QLabel), error(new QLabel), clock(new QLabel("0:00 / --:--")),
     slider(new QSlider(Qt::Horizontal)), tracks(new QComboBox), captions(new QComboBox),
     repeat(new QCheckBox("循环列表")), scrub(new QTimer(this)) {
@@ -243,7 +196,6 @@ Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this))
     connect(queue, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row < 0 || row >= paths.size())
             return;
-        static_cast<Surface *>(surface)->reset();
         scrub->stop();
         pending = -1;
         resume = false;
@@ -344,7 +296,6 @@ void Player::open(const QStringList &files, int row) {
 }
 
 void Player::release() {
-    static_cast<Surface *>(surface)->reset();
     scrub->stop();
     pending = -1;
     resume = false;
