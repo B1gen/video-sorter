@@ -100,21 +100,33 @@ bool checkPlayback(const QString &filename) {
         mouse(QEvent::MouseButtonRelease);
     };
     int fullscreenRequests = 0;
-    QObject::connect(&player, &Player::fullscreenRequested, &player, [&] { ++fullscreenRequests; });
+    int playbackChanges = 0;
+    QObject::connect(media, &QMediaPlayer::playbackStateChanged, &player, [&] { ++playbackChanges; });
+    QObject::connect(&player, &Player::fullscreenRequested, &player, [&] {
+        player.setFullscreen(++fullscreenRequests % 2 != 0);
+    });
     click();
-    if (media->playbackState() != QMediaPlayer::PausedState || fullscreenRequests)
+    if (!waitUntil([&] { return media->playbackState() == QMediaPlayer::PausedState; }) || fullscreenRequests)
         return false;
     click();
-    if (media->playbackState() != QMediaPlayer::PlayingState || fullscreenRequests)
+    if (!waitUntil([&] { return media->playbackState() == QMediaPlayer::PlayingState; }) || fullscreenRequests)
         return false;
+    playbackChanges = 0;
     click();
     finishDoubleClick();
-    if (media->playbackState() != QMediaPlayer::PlayingState || fullscreenRequests != 1)
+    if (playbackChanges || media->playbackState() != QMediaPlayer::PlayingState || fullscreenRequests != 1)
         return false;
     media->pause();
+    playbackChanges = 0;
     click();
     finishDoubleClick();
-    if (media->playbackState() != QMediaPlayer::PausedState || fullscreenRequests != 2)
+    if (fullscreenRequests != 2)
+        return false;
+    QEventLoop clickWindow;
+    QTimer::singleShot(QApplication::doubleClickInterval() + 50, Qt::PreciseTimer,
+                       &clickWindow, &QEventLoop::quit);
+    clickWindow.exec();
+    if (playbackChanges || media->playbackState() != QMediaPlayer::PausedState)
         return false;
     media->play();
 

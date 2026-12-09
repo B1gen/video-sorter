@@ -4,7 +4,6 @@
 #include <QAudioOutput>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -30,52 +29,53 @@
 namespace {
 class Surface final : public QVideoWidget {
 public:
-    using UndoClick = std::function<void()>;
-
-    Surface(std::function<UndoClick()> single, std::function<void()> twice)
+    Surface(std::function<void()> single, std::function<void()> twice)
         : singleClick(std::move(single)), doubleClick(std::move(twice)) {
         setFocusPolicy(Qt::StrongFocus);
         setStyleSheet("background: black");
+        clickTimer.setSingleShot(true);
+        clickTimer.setTimerType(Qt::PreciseTimer);
+        connect(&clickTimer, &QTimer::timeout, this, [this] { singleClick(); });
     }
-    void reset() { undoClick = {}; doubleRelease = false; }
+    void reset() {
+        clickTimer.stop();
+        leftPressed = false;
+    }
 protected:
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
-            doubleRelease = false;
+            leftPressed = true;
             event->accept();
         } else
             QVideoWidget::mousePressEvent(event);
     }
     void mouseReleaseEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
-            const bool single = !std::exchange(doubleRelease, false) &&
+            const bool click = std::exchange(leftPressed, false) &&
                 rect().contains(event->position().toPoint());
             event->accept();
-            if (single) {
-                clickAge.start();
-                undoClick = singleClick();
+            if (click) {
+                // Qt sends a double-click before the second release. Two ordinary
+                // releases are separate clicks, even if the first timer is pending.
+                if (clickTimer.isActive())
+                    singleClick();
+                clickTimer.start(QApplication::doubleClickInterval());
             }
         } else
             QVideoWidget::mouseReleaseEvent(event);
     }
     void mouseDoubleClickEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
-            doubleRelease = true;
+            reset();
             event->accept();
-            // A double-click starts with an ordinary click. Undo just that
-            // click before switching fullscreen, without delaying single clicks.
-            auto restore = std::exchange(undoClick, {});
-            if (restore && clickAge.elapsed() <= QApplication::doubleClickInterval())
-                restore();
             doubleClick();
         } else
             QVideoWidget::mouseDoubleClickEvent(event);
     }
 private:
-    QElapsedTimer clickAge;
-    UndoClick undoClick;
-    bool doubleRelease = false;
-    std::function<UndoClick()> singleClick;
+    QTimer clickTimer;
+    bool leftPressed = false;
+    std::function<void()> singleClick;
     std::function<void()> doubleClick;
 };
 
@@ -138,31 +138,9 @@ void buttonIcon(QToolButton *button, QStyle::StandardPixmap icon, const QString 
 }
 
 Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this)),
-    audio(new QAudioOutput(this)), surface(new Surface([this]() -> Surface::UndoClick {
-        const auto before = media->playbackState();
-        const auto source = media->source();
-        const auto position = media->position();
-        if (source.isEmpty())
-            return {};
-        togglePlay();
-        const auto after = media->playbackState();
-        return [this, before, after, source, position] {
-            if (media->source() != source || media->playbackState() != after || before == after)
-                return;
-            switch (before) {
-            case QMediaPlayer::PlayingState:
-                media->play();
-                break;
-            case QMediaPlayer::PausedState:
-                media->pause();
-                if (media->isSeekable() && media->position() != position)
-                    media->setPosition(position);
-                break;
-            case QMediaPlayer::StoppedState:
-                media->stop();
-                break;
-            }
-        };
+    audio(new QAudioOutput(this)), surface(new Surface([this] {
+        if (!media->source().isEmpty())
+            togglePlay();
     }, [this]{ emit fullscreenRequested(); })),
     queue(new QListWidget), title(new QLabel), error(new QLabel), clock(new QLabel("0:00 / --:--")),
     slider(new QSlider(Qt::Horizontal)), tracks(new QComboBox), captions(new QComboBox),
