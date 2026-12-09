@@ -1,3 +1,5 @@
+<img src="assets/videosorter-icon.png" width="112" height="112" alt="VideoSorter 图标">
+
 # 视频分类器（Windows）
 
 按 **时长 / 帧率 / 分辨率 / 有无声音 / 修改日期** 给文件夹里的视频分组浏览。选一个文件夹（或直接把文件夹拖进识别框），
