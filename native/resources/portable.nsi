@@ -18,32 +18,67 @@ SetCompressor /SOLID lzma
 
 Section
     ${GetParameters} $0
-    System::Call 'kernel32::GetCurrentDirectoryW(i ${NSIS_MAX_STRLEN}, w .r1) i.r2'
-    ${If} $2 == 0
-    ${OrIf} $2 >= ${NSIS_MAX_STRLEN}
-        StrCpy $1 "$EXEDIR"
+    System::Call 'kernel32::GetCurrentDirectoryW(i ${NSIS_MAX_STRLEN}, w .r4) i.r5'
+    ${If} $5 == 0
+    ${OrIf} $5 >= ${NSIS_MAX_STRLEN}
+        StrCpy $4 "$EXEDIR"
     ${EndIf}
 
-    ; NSIS gives each process a temporary directory and removes it on exit.
-    ; Wait for the player to close before NSIS cleans up its loaded DLLs.
+    ; Each build has its own directory. Opening the lock file without sharing
+    ; lets simultaneous launches wait and recovers automatically after a crash.
+    StrCpy $INSTDIR "$LOCALAPPDATA\VideoSorter\Runtime\${PACKAGE_ID}"
     ClearErrors
-    InitPluginsDir
+    CreateDirectory "$INSTDIR"
     IfErrors prepare_failed
-    SetOutPath "$PLUGINSDIR\VideoSorter"
-    IfErrors prepare_failed
+    StrCpy $3 600
+acquire_lock:
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\runtime.lock", i 0x40000000, i 0, p 0, i 4, i 0x80, p 0) p.r1 ?e'
+    Pop $2
+    ${If} $1 == -1
+        ${If} $2 != 32
+        ${OrIf} $3 <= 0
+            Goto prepare_failed
+        ${EndIf}
+        IntOp $3 $3 - 1
+        Sleep 100
+        Goto acquire_lock
+    ${EndIf}
+
+    IfFileExists "$INSTDIR\runtime.ready" 0 unpack
+    IfFileExists "$INSTDIR\VideoSorterNative.exe" 0 unpack
+    IfFileExists "$INSTDIR\Qt6Core.dll" 0 unpack
+    IfFileExists "$INSTDIR\platforms\qwindows.dll" 0 unpack
+    IfFileExists "$INSTDIR\sqldrivers\qsqlite.dll" 0 unpack
+    IfFileExists "$INSTDIR\multimedia\ffmpegmediaplugin.dll" ready unpack
+
+unpack:
+    Delete "$INSTDIR\runtime.ready"
+    ClearErrors
+    SetOutPath "$INSTDIR"
+    IfErrors unpack_failed
     !cd "${PAYLOAD_DIR}"
     File /r "*"
-    IfErrors prepare_failed
+    IfErrors unpack_failed
+    FileOpen $5 "$INSTDIR\runtime.ready" w
+    IfErrors unpack_failed
+    FileWrite $5 "${PACKAGE_ID}$\r$\n"
+    FileClose $5
+    IfErrors unpack_failed
 
-    SetOutPath "$1"
+ready:
+    System::Call 'kernel32::CloseHandle(p r1)'
+    SetOutPath "$4"
     ClearErrors
-    ExecWait '"$PLUGINSDIR\VideoSorter\VideoSorterNative.exe" $0' $2
+    ExecWait '"$INSTDIR\VideoSorterNative.exe" $0' $6
     IfErrors launch_failed
-    SetErrorLevel $2
+    SetErrorLevel $6
     Goto done
 
+unpack_failed:
+    Delete "$INSTDIR\runtime.ready"
+    System::Call 'kernel32::CloseHandle(p r1)'
 prepare_failed:
-    MessageBox MB_OK|MB_ICONSTOP "VideoSorter could not prepare its temporary runtime files." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "VideoSorter could not prepare its runtime files." /SD IDOK
     SetErrorLevel 1
     Goto done
 
