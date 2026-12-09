@@ -101,12 +101,10 @@ jobs:
             choco install nsis --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          $packageId = "$env:VERSION-$($env:GITHUB_SHA.Substring(0, 12))"
-          "PACKAGE_ID=$packageId" >> $env:GITHUB_ENV
           $payload = (Resolve-Path "dist/VideoSorter").Path
           $icon = (Resolve-Path "assets/videosorter-icon.ico").Path
           $output = Join-Path (Resolve-Path "dist").Path "VideoSorter.exe"
-          & $makensis "/DAPP_VERSION=$env:VERSION" "/DPACKAGE_ID=$packageId" "/DICON_FILE=$icon" "/DPAYLOAD_DIR=$payload" "/DOUTPUT_FILE=$output" "native/resources/portable.nsi"
+          & $makensis "/DAPP_VERSION=$env:VERSION" "/DICON_FILE=$icon" "/DPAYLOAD_DIR=$payload" "/DOUTPUT_FILE=$output" "native/resources/portable.nsi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Check packaged app and media playback
@@ -121,22 +119,31 @@ jobs:
           Remove-Item Env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:QT_FFMPEG_DECODING_HW_DEVICE_TYPES = ","
-          $runtime = Join-Path $env:LOCALAPPDATA "VideoSorter/Runtime/$env:PACKAGE_ID"
-          $marker = Join-Path $runtime "runtime.ready"
+          $scratch = Join-Path $env:RUNNER_TEMP "portable-runtime-test"
+          New-Item -ItemType Directory $scratch | Out-Null
+          $env:TEMP = $scratch
+          $env:TMP = $scratch
           $arguments = @("--self-test", "`"$sample`"")
-          $first = Start-Process -FilePath "dist/VideoSorter.exe" -ArgumentList $arguments -Wait -PassThru
-          if ($first.ExitCode -ne 0) { exit $first.ExitCode }
-          $firstWrite = (Get-Item $marker).LastWriteTimeUtc
-          $second = Start-Process -FilePath "dist/VideoSorter.exe" -ArgumentList $arguments -Wait -PassThru
-          if ($second.ExitCode -ne 0) { exit $second.ExitCode }
-          if ((Get-Item $marker).LastWriteTimeUtc -ne $firstWrite) {
-            throw "The second launch unpacked the runtime again."
+          $test = Start-Process -FilePath "dist/VideoSorter.exe" -ArgumentList $arguments -Wait -PassThru
+          if ($test.ExitCode -ne 0) { exit $test.ExitCode }
+          if (Get-ChildItem $scratch -Recurse -Filter "VideoSorterNative.exe") {
+            throw "The single-file launcher did not clean up its temporary runtime."
           }
+
+          $zip = "dist/VideoSorter-$env:VERSION-Windows-x64.zip"
+          Compress-Archive -Path dist/VideoSorter -DestinationPath $zip
+          $expanded = Join-Path $env:RUNNER_TEMP "folder-edition-test"
+          Expand-Archive $zip $expanded
+          $folderExe = Join-Path $expanded "VideoSorter/VideoSorterNative.exe"
+          $test = Start-Process -FilePath $folderExe -ArgumentList $arguments -Wait -PassThru
+          if ($test.ExitCode -ne 0) { exit $test.ExitCode }
 
       - uses: actions/upload-artifact@v7
         with:
           name: VideoSorter-windows
-          path: dist/VideoSorter.exe
+          path: |
+            dist/VideoSorter.exe
+            dist/VideoSorter-*-Windows-x64.zip
           compression-level: 0
           if-no-files-found: error
 
@@ -165,5 +172,5 @@ jobs:
           else
             gh release create "$tag" --target "$GITHUB_SHA" --draft --title "VideoSorter $VERSION" --notes-file native/release-notes.md
           fi
-          gh release upload "$tag" VideoSorter.exe --clobber
+          gh release upload "$tag" VideoSorter.exe "VideoSorter-$VERSION-Windows-x64.zip" --clobber
           gh release edit "$tag" --draft=false --latest

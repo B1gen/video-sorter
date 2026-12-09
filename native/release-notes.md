@@ -1,5 +1,5 @@
-## VideoSorter 2.0.1
+## VideoSorter 2.0.2
 
-* Windows x64 版改为单文件 `VideoSorter.exe`，下载后直接运行。
-* 首次启动会自动准备运行组件，之后复用组件缓存。
-* 播放列表按钮使用列表和方向箭头，全屏按钮使用四角图标，图标随状态切换。
+* Windows x64 同时提供单文件 `VideoSorter.exe` 和 ZIP 文件夹版。
+* 单文件版双击即可启动，临时运行组件会在后台准备并在正常退出时清理。
+* ZIP 版解压一次后运行文件夹里的 `VideoSorterNative.exe`。
