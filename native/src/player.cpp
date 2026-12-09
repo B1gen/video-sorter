@@ -4,6 +4,7 @@
 #include <QAudioOutput>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -29,15 +30,14 @@
 namespace {
 class Surface final : public QVideoWidget {
 public:
-    Surface(std::function<void()> single, std::function<void()> twice)
-        : doubleClick(std::move(twice)) {
-        timer.setSingleShot(true);
-        timer.setTimerType(Qt::PreciseTimer);
-        QObject::connect(&timer, &QTimer::timeout, this, std::move(single));
+    using UndoClick = std::function<void()>;
+
+    Surface(std::function<UndoClick()> single, std::function<void()> twice)
+        : singleClick(std::move(single)), doubleClick(std::move(twice)) {
         setFocusPolicy(Qt::StrongFocus);
         setStyleSheet("background: black");
     }
-    void reset() { timer.stop(); doubleRelease = false; }
+    void reset() { undoClick = {}; doubleRelease = false; }
 protected:
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
@@ -48,25 +48,34 @@ protected:
     }
     void mouseReleaseEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
-            if (!doubleRelease && rect().contains(event->position().toPoint()))
-                timer.start(QApplication::doubleClickInterval());
-            doubleRelease = false;
+            const bool single = !std::exchange(doubleRelease, false) &&
+                rect().contains(event->position().toPoint());
             event->accept();
+            if (single) {
+                clickAge.start();
+                undoClick = singleClick();
+            }
         } else
             QVideoWidget::mouseReleaseEvent(event);
     }
     void mouseDoubleClickEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
-            timer.stop();
             doubleRelease = true;
             event->accept();
+            // A double-click starts with an ordinary click. Undo just that
+            // click before switching fullscreen, without delaying single clicks.
+            auto restore = std::exchange(undoClick, {});
+            if (restore && clickAge.elapsed() <= QApplication::doubleClickInterval())
+                restore();
             doubleClick();
         } else
             QVideoWidget::mouseDoubleClickEvent(event);
     }
 private:
-    QTimer timer;
+    QElapsedTimer clickAge;
+    UndoClick undoClick;
     bool doubleRelease = false;
+    std::function<UndoClick()> singleClick;
     std::function<void()> doubleClick;
 };
 
@@ -129,7 +138,32 @@ void buttonIcon(QToolButton *button, QStyle::StandardPixmap icon, const QString 
 }
 
 Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this)),
-    audio(new QAudioOutput(this)), surface(new Surface([this]{ togglePlay(); }, [this]{ emit fullscreenRequested(); })),
+    audio(new QAudioOutput(this)), surface(new Surface([this]() -> Surface::UndoClick {
+        const auto before = media->playbackState();
+        const auto source = media->source();
+        const auto position = media->position();
+        if (source.isEmpty())
+            return {};
+        togglePlay();
+        const auto after = media->playbackState();
+        return [this, before, after, source, position] {
+            if (media->source() != source || media->playbackState() != after || before == after)
+                return;
+            switch (before) {
+            case QMediaPlayer::PlayingState:
+                media->play();
+                break;
+            case QMediaPlayer::PausedState:
+                media->pause();
+                if (media->isSeekable() && media->position() != position)
+                    media->setPosition(position);
+                break;
+            case QMediaPlayer::StoppedState:
+                media->stop();
+                break;
+            }
+        };
+    }, [this]{ emit fullscreenRequested(); })),
     queue(new QListWidget), title(new QLabel), error(new QLabel), clock(new QLabel("0:00 / --:--")),
     slider(new QSlider(Qt::Horizontal)), tracks(new QComboBox), captions(new QComboBox),
     repeat(new QCheckBox("循环列表")), scrub(new QTimer(this)) {

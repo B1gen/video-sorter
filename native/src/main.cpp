@@ -16,6 +16,7 @@
 #include <QJsonObject>
 #include <QListWidget>
 #include <QMediaPlayer>
+#include <QMouseEvent>
 #include <QSlider>
 #include <QVideoFrame>
 #include <QVideoSink>
@@ -84,6 +85,40 @@ bool checkPlayback(const QString &filename) {
         return false;
     if (media->playbackState() != QMediaPlayer::PlayingState)
         return false;
+
+    auto mouse = [view](QEvent::Type type) {
+        const QPoint point = view->rect().center();
+        const Qt::MouseButtons buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
+        QMouseEvent event(type, point, view->mapToGlobal(point), Qt::LeftButton, buttons, Qt::NoModifier);
+        QApplication::sendEvent(view, &event);
+    };
+    auto click = [&] {
+        mouse(QEvent::MouseButtonPress);
+        mouse(QEvent::MouseButtonRelease);
+    };
+    auto finishDoubleClick = [&] {
+        mouse(QEvent::MouseButtonDblClick);
+        mouse(QEvent::MouseButtonRelease);
+    };
+    int fullscreenRequests = 0;
+    QObject::connect(&player, &Player::fullscreenRequested, &player, [&] { ++fullscreenRequests; });
+    click();
+    if (media->playbackState() != QMediaPlayer::PausedState || fullscreenRequests)
+        return false;
+    click();
+    if (media->playbackState() != QMediaPlayer::PlayingState || fullscreenRequests)
+        return false;
+    click();
+    finishDoubleClick();
+    if (media->playbackState() != QMediaPlayer::PlayingState || fullscreenRequests != 1)
+        return false;
+    media->pause();
+    click();
+    finishDoubleClick();
+    if (media->playbackState() != QMediaPlayer::PausedState || fullscreenRequests != 2)
+        return false;
+    media->play();
+
     slider->setSliderDown(true);
     slider->setSliderPosition(800);
     if (!waitUntil([&] { const auto pts = sink->videoFrame().startTime();
