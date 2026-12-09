@@ -1,5 +1,6 @@
 #include "library.hpp"
 #include "player.hpp"
+#include "thumbnails.hpp"
 #include "window.hpp"
 
 #include <QApplication>
@@ -10,6 +11,7 @@
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QIcon>
+#include <QImageWriter>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QListWidget>
@@ -103,6 +105,50 @@ bool checkPlayback(const QString &filename) {
     return stayedPaused;
 }
 
+bool checkThumbnailCompression(const QString &cacheDir) {
+    const QDir cache(cacheDir);
+    if (!QDir().mkpath(cache.filePath("thumbs")))
+        return false;
+    const QString legacy = cache.filePath("thumbs/" + QString(64, 'a') + ".jpg");
+    const QString current = cache.filePath("thumbs/" + QString(64, 'b') + ".jpg");
+    const QString ignored = cache.filePath("thumbs/manual.jpg");
+    const QString alreadySmall = cache.filePath("thumbs/" + QString(64, 'c') + ".jpg");
+    QImage sample(352, 198, QImage::Format_RGB32);
+    for (int y = 0; y < sample.height(); ++y) {
+        auto *line = reinterpret_cast<QRgb *>(sample.scanLine(y));
+        for (int x = 0; x < sample.width(); ++x)
+            line[x] = qRgb((x * 17 + y * 3) % 256, (x * 5 + y * 11) % 256, (x ^ y) % 256);
+    }
+    if (!sample.save(legacy, "jpeg", 84) || !sample.save(ignored, "jpeg", 84) ||
+        !saveThumbnail(current, sample))
+        return false;
+
+    QImage solid(8, 8, QImage::Format_RGB32);
+    solid.fill(Qt::black);
+    {
+        QImageWriter smallWriter(alreadySmall, "jpeg");
+        smallWriter.setQuality(70);
+        smallWriter.setOptimizedWrite(true);
+        if (!smallWriter.write(solid))
+            return false;
+    }
+    const qint64 smallSize = QFileInfo(alreadySmall).size();
+
+    const Cancellation active{false};
+    const qint64 oldSize = QFileInfo(legacy).size();
+    const qint64 currentSize = QFileInfo(current).size();
+    const auto first = compactThumbnails(cacheDir, active);
+    const QImage compressed(legacy);
+    if (first.changed != 1 || first.failed != 0 || first.savedBytes <= 0 ||
+        oldSize - QFileInfo(legacy).size() != first.savedBytes ||
+        QFileInfo(current).size() != currentSize || QFileInfo(ignored).size() != oldSize ||
+        QFileInfo(alreadySmall).size() != smallSize ||
+        compressed.size() != sample.size())
+        return false;
+    const auto again = compactThumbnails(cacheDir, active);
+    return again.changed == 0 && again.failed == 0 && again.savedBytes == 0;
+}
+
 int selfTest(const QString &sample) {
     if (QApplication::windowIcon().isNull() || QApplication::windowIcon().pixmap(32, 32).isNull())
         return 1;
@@ -148,6 +194,10 @@ int selfTest(const QString &sample) {
     const auto afterCancel = scanLibrary({media}, true, cache, active);
     if (afterCancel.videos.size() != 1 || afterCancel.decoded != 0)
         return 1;
+    if (!checkThumbnailCompression(cache)) {
+        QTextStream(stderr) << "Thumbnail compression check failed\n";
+        return 1;
+    }
     Window window(cache);
     window.show();
     qApp->processEvents();

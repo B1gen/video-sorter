@@ -1,5 +1,6 @@
 #include "window.hpp"
 #include "player.hpp"
+#include "thumbnails.hpp"
 
 #include <QAbstractListModel>
 #include <QApplication>
@@ -366,7 +367,7 @@ Window::Window(QString directory)
     edit->addAction("全选", QKeySequence::SelectAll, list, &QListView::selectAll);
     edit->addAction("移动到…", QKeySequence("Ctrl+M"), this, [this]{ moveSelection(); });
     undoAction = edit->addAction("撤销移动", QKeySequence::Undo, this, [this] {
-        if (!scanning && !moving && !undo.empty()) {
+        if (!scanning && !moving && !compacting && !undo.empty()) {
             auto reversed = undo;
             std::reverse(reversed.begin(), reversed.end());
             for (auto &pair : reversed)
@@ -398,6 +399,7 @@ Window::Window(QString directory)
         QDir().mkpath(cacheDir);
         QDesktopServices::openUrl(QUrl::fromLocalFile(cacheDir));
     });
+    tools->addAction("压缩缩略图缓存", this, &Window::compressThumbnailCache);
     tools->addAction("清空缩略图缓存", this, [this]{
         if (scanning || moving || !threads.empty()) {
             report("请等后台任务结束后再清空缓存");
@@ -528,6 +530,10 @@ Window::~Window() {
 void Window::open(const QStringList &paths) {
     if (paths.empty() || moving)
         return;
+    if (compacting) {
+        report("请等待缩略图压缩结束，或先点「停止」");
+        return;
+    }
     const QStringList requested = paths;
     const bool keepList = requested == roots && model->rowCountFast() > 0;
     const bool includeSubfolders = recursive->isChecked();
@@ -882,7 +888,7 @@ void Window::reveal(const QString &path) {
 }
 
 void Window::moveSelection(const QString &destination) {
-    if (scanning || moving) {
+    if (scanning || moving || compacting) {
         report("请先结束当前后台任务");
         return;
     }
@@ -979,6 +985,38 @@ void Window::runMoves(QList<QPair<QString, QString>> plan, bool undoing) {
                 open(roots);
             else
                 report(*cancel ? "已停止移动" : "没有文件被移动");
+        }, Qt::QueuedConnection);
+    });
+    thread->setParent(this);
+    threads.insert(thread);
+    connect(thread, &QThread::finished, this, [this, thread]{ threads.remove(thread); thread->deleteLater(); });
+    thread->start();
+}
+
+void Window::compressThumbnailCache() {
+    if (scanning || moving || !threads.empty()) {
+        report("请等后台任务结束后再压缩缓存");
+        return;
+    }
+    compacting = true;
+    cancellation = std::make_shared<Cancellation>(false);
+    stopButton->setEnabled(true);
+    progress->setRange(0, 0);
+    progress->show();
+    report("正在压缩缩略图缓存…");
+    auto *thread = QThread::create([this, cancel = cancellation] {
+        const ThumbnailCompression result = compactThumbnails(cacheDir, *cancel);
+        QMetaObject::invokeMethod(this, [this, result, cancel] {
+            compacting = false;
+            stopButton->setEnabled(false);
+            progress->hide();
+            QString summary = QString("已压缩 %1 张缩略图，节省 %2")
+                                  .arg(result.changed).arg(formatBytes(result.savedBytes));
+            if (*cancel)
+                summary = "已停止。 " + summary;
+            if (result.failed)
+                summary += QString(" · %1 张无法处理").arg(result.failed);
+            report(summary);
         }, Qt::QueuedConnection);
     });
     thread->setParent(this);

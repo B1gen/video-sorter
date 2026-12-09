@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(VideoSorterNative VERSION 2.0.1 LANGUAGES CXX)
+project(VideoSorterNative VERSION 2.0.3 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -24,7 +24,7 @@ else()
 endif()
 
 add_executable(VideoSorterNative WIN32
-    src/main.cpp src/library.cpp src/probe.cpp src/player.cpp src/window.cpp
+    src/main.cpp src/library.cpp src/probe.cpp src/player.cpp src/thumbnails.cpp src/window.cpp
     resources/videosorter.qrc)
 set(artwork_dir "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
 target_compile_definitions(VideoSorterNative PRIVATE VIDEO_SORTER_VERSION="${PROJECT_VERSION}")

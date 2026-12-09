@@ -1,9 +1,9 @@
 #include "library.hpp"
+#include "thumbnails.hpp"
 
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
-#include <QSaveFile>
 #include <QTransform>
 
 extern "C" {
@@ -248,8 +248,7 @@ Video probeVideo(Video video, const QString &cacheDir, const Cancellation &cance
                 (pathKey(video.path) + ':' + QString::number(video.stamp) + ':' +
                  QString::number(video.bytes)).toUtf8(), QCryptographicHash::Sha256).toHex());
             const QString target = QDir(cacheDir).filePath("thumbs/" + key + ".jpg");
-            QSaveFile file(target);
-            if (file.open(QIODevice::WriteOnly) && image.save(&file, "JPEG", 84) && file.commit())
+            if (saveThumbnail(target, image))
                 video.thumbnail = target;
         }
     }

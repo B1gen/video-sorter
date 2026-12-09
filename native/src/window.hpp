@@ -47,6 +47,7 @@ private:
     void schedulePreview(const QModelIndex &index);
     void clearPreview();
     void moveSelection(const QString &destination = {});
+    void compressThumbnailCache();
     void runMoves(QList<QPair<QString,QString>> plan, bool undoing);
     void reveal(const QString &path);
     void stop();
@@ -65,6 +66,7 @@ private:
     QSet<QThread *> threads;
     bool scanning = false;
     bool moving = false;
+    bool compacting = false;
     bool previewEnabled = true;
     QStackedWidget *pages;
     QWidget *library;
