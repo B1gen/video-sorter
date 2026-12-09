@@ -108,16 +108,16 @@ class _ProbeTask(QRunnable):
             stat = None
         modified_at = stat.st_mtime if stat is not None else None
         try:
-            cached = self._cache.load(self._path, stat=stat) if stat is not None else None
+            cached = self._cache.lookup(self._path, stat) if stat is not None else None
             if cached is not None:
-                info, image = cached
+                info, thumbnail = cached
                 info.modified_at = modified_at
                 if _audio_incomplete(info):
                     probe_module.fill_audio(info)
                     if info.audio_silent is not None or info.has_audio is False:
-                        self._cache.store(info, image)
+                        self._cache.store(info, thumbnail, expected_stat=stat)
                 if not self._cancel.is_set():
-                    self._signals.ready.emit(self._cancel, info, image)
+                    self._signals.ready.emit(self._cancel, info, thumbnail)
                 return
             result = probe_module.probe(self._path, self._thumb_width, self._thumb_height)
             image = to_qimage(result.thumbnail)
@@ -126,7 +126,8 @@ class _ProbeTask(QRunnable):
             info = VideoInfo(path=self._path, error="解析失败：{}".format(exc))
             image = None
         info.modified_at = modified_at
-        self._cache.store(info, image)
+        if stat is not None:
+            self._cache.store(info, image, expected_stat=stat)
         if not self._cancel.is_set():
             self._signals.ready.emit(self._cancel, info, image)
 

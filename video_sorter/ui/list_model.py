@@ -39,6 +39,7 @@ class VideoItem:
     info: VideoInfo
     labels: VideoLabels
     image: Optional[QImage] = None
+    thumbnail_path: Optional[Path] = None
     _pixmaps: Dict[Tuple[int, int], QPixmap] = field(default_factory=dict, repr=False)
 
     @property
@@ -57,6 +58,11 @@ class VideoItem:
         return "  ·  ".join(parts)
 
     def pixmap(self, width: int, height: int) -> Optional[QPixmap]:
+        if self.image is None and self.thumbnail_path is not None:
+            loaded = QImage(str(self.thumbnail_path))
+            self.thumbnail_path = None
+            if not loaded.isNull():
+                self.image = loaded
         if self.image is None:
             return None
         key = (width, height)

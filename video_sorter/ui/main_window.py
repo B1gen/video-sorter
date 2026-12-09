@@ -448,8 +448,13 @@ class MainWindow(QMainWindow):
         if not self._pending:
             return
         batch = [
-            VideoItem(info=info, labels=classify.labels_for(info), image=image)
-            for info, image in self._pending
+            VideoItem(
+                info=info,
+                labels=classify.labels_for(info),
+                image=thumbnail if not isinstance(thumbnail, Path) else None,
+                thumbnail_path=thumbnail if isinstance(thumbnail, Path) else None,
+            )
+            for info, thumbnail in self._pending
         ]
         self._pending.clear()
         self._model.add_many(batch)
@@ -767,7 +772,7 @@ class MainWindow(QMainWindow):
                 continue
             self._moved_out.pop(mover.path_key(source), None)
             item.info.path = target
-            self._cache.store(item.info, item.image)
+            self._cache.store(item.info, item.thumbnail_path or item.image)
             keep = mover.is_under_roots(target, self._roots, recursive)
             if not keep:
                 self._moved_out[mover.path_key(target)] = item
@@ -799,7 +804,7 @@ class MainWindow(QMainWindow):
         shown = self._proxy.rowCount()
         done, discovered = self._scan_progress
         if self._scanner.is_running:
-            prefix = "正在识别… {}/{}".format(done, discovered)
+            prefix = "正在刷新… {}/{}".format(done, discovered)
         elif finished:
             prefix = "完成，共 {} 个视频".format(total_items) if completed else "已停止"
         elif total_items:
