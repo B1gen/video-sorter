@@ -56,7 +56,8 @@ unpack:
     ClearErrors
     SetOutPath "$INSTDIR"
     IfErrors unpack_failed
-    File /r "${PAYLOAD_DIR}/*"
+    !cd "${PAYLOAD_DIR}"
+    File /r "*"
     IfErrors unpack_failed
     FileOpen $5 "$INSTDIR\runtime.ready" w
     IfErrors unpack_failed
