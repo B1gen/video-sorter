@@ -10,47 +10,11 @@
 
 ## 快速开始
 
-### 方式一：直接下载 exe（推荐，不需要装 Python）
+从 [GitHub Releases](https://github.com/B1gen/video-sorter/releases/latest) 下载 **Windows x64 ZIP**，解压到一个文件夹，然后运行 `VideoSorterNative.exe`。安装包已包含运行所需的组件。
 
-到 GitHub 仓库的 **Releases** 页面 https://github.com/B1gen/video-sorter/releases
+2.x 使用 C++20 和 Qt，直接调用 FFmpeg 解码，并用 SQLite 保存目录索引。首次打开目录时会建立索引，下次打开可先浏览上次保存的视频列表，再等待后台完成增量核对。
 
-* **`VideoSorter.exe`**：单个文件，双击就能用，方便拷到别的电脑（每次启动先解压，慢几秒）；
-* **`VideoSorter-版本号-windows.zip`**：文件夹版，解压后双击里面的 `VideoSorter.exe`，启动更快。
-
-第一次打开时 Windows 可能提示「Windows 已保护你的电脑」（程序没有数字签名），点「更多信息 → 仍要运行」。
-也可以把文件夹直接拖到 exe 图标上，启动后会自动开始扫描。
-
-这些 exe 由 GitHub Actions（`.github/workflows/build-windows.yml`）在 Windows 上自动打包：
-每次合并到 `main` 都会重新打包，并更新 `video_sorter/__init__.py` 里版本号对应的 Release；
-想发新版本，改一下 `__version__` 再合并即可。每个 PR 也会打包一次，
-在 PR 的 Checks → 「Build Windows exe」→ Summary 页面底部的 Artifacts 里可以下载试用。
-打包后会用 `VideoSorter.exe --self-test 报告文件` 实际解码视频、识别声音、写缓存，全部通过才算成功。
-
-### 方式二：双击 `run_windows.bat` 运行源码（需要电脑上有 Python 3.9+）
-
-第一次会自动建虚拟环境并装依赖（约 200 MB，需要联网），之后每次都是秒开；更新代码后依赖有变化也会自动补装。
-
-没装 Python 的话，去 https://www.python.org/downloads/windows/ 下载安装，
-安装时勾选 **Add python.exe to PATH**。
-
-### 方式三：自己在本机打包 exe
-
-```bat
-build_windows.bat            :: 打包成文件夹，启动快 -> dist\VideoSorter\VideoSorter.exe（另附 zip）
-build_windows.bat onefile    :: 打包成单个 exe，方便拷到别的电脑 -> dist\VideoSorter.exe
-```
-
-打包参数都在 `packaging/build.py` 里，本机打包和 GitHub 自动打包用的是同一份。
-
-### 开发者用法
-
-```bash
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python main.py
-python -m pytest tests            # 全部测试
-python main.py --self-test report.txt   # 和打包后一样的自检
-```
+[原生版构建、验证与性能数据](native/README.md) · [旧版 1.7.8](https://github.com/B1gen/video-sorter/releases/tag/v1.7.8)
 
 ## 管理已记住的目录
 
@@ -111,8 +75,6 @@ python main.py --self-test report.txt   # 和打包后一样的自检
   常见档位有 360p / 480p / 720p / 1080p / 1200p / 1260p / 1440p (2K) / 2160p (4K) / 4320p (8K)，
   非标准尺寸直接显示短边像素（如 `668p`）。
 
-**想改档位就改 `video_sorter/classify.py` 顶部那三张表**（`DURATION_BUCKETS`、`STANDARD_FPS`、
-`RESOLUTION_STEPS`），界面和分类树会自动跟着变，不用改别的地方。
 * **修改日期**：按文件的最后修改时间，以电脑本地时区按天分组（YYYY-MM-DD）。最新日期在前，无法读取日期的视频归到「未知日期」。
 * **声音**：分成「有声音」「无声音（音轨是静音）」「无声音（没有音轨）」「有音轨（未测音量）」「声音未知」。
   没声音的视频缩略图左上角会有红色「无声」标记。
@@ -120,35 +82,13 @@ python main.py --self-test report.txt   # 和打包后一样的自检
     判定方法：解码音频，看**最响的一小段（约 20~40 毫秒）的 RMS 音量**，低于 -45 dB 就算静音。
     不看单个采样的峰值，因为底噪的峰值常到 -40 dB，但听起来就是没声音。
     视频有多条音轨时，所有音轨都安静才算静音。
-  * 默认用依赖里的 **PyAV**（pip 包自带 FFmpeg 解码库）来测，**不需要另外装 ffmpeg**。
-    10 分钟以内的视频从头到尾全部分析；更长的视频均匀抽 60 段、每段 10 秒。
-    阈值和抽样参数在 `video_sorter/audio.py` 顶部（`SILENCE_THRESHOLD_DB` 等）。
-  * 没装 PyAV 时，如果有 ffmpeg 就用它测，但只能测第一条音轨；两个都没有时，显示「有音轨（未测音量）」，
-    状态栏会提示缺少 PyAV。更新代码后双击 `run_windows.bat` 会自动补装。
-  * 没装 PyAV 时，有没有音轨由 ffprobe 或直接读文件头判断（读文件头支持 mp4 / mov / m4v / 3gp / mkv / webm）。
-
-## 关于识别准确度：可选安装 ffmpeg
-
-程序默认用 OpenCV 自带的解码器，绝大多数 mp4 / mov / mkv 都能正确读出时长、帧率、分辨率。
-
-如果素材里有可变帧率（VFR）、手机竖屏旋转标记、或比较少见的编码，建议装一下 ffmpeg——
-程序检测到就会优先用它，结果更准：
-
-1. 从 https://www.gyan.dev/ffmpeg/builds/ 下载 release build 并解压；
-2. 把 `ffprobe.exe` 和 `ffmpeg.exe` 放到 **exe 同目录**、同目录下的 `bin\` 文件夹，或加进系统 PATH。
-
-状态栏和「帮助 → 关于」里会显示当前是否检测到 ffmpeg，以及静音识别用的是什么。
+  * C++ 版本直接解码音轨并分析 RMS 音量。较短的视频会完整检测，较长的视频会抽样检测。
 
 ## 性能
 
-* 遍历目录、解码元信息、生成缩略图分别在独立线程里跑，扫描过程中界面不卡，可以随时「停止」。
-* 缩略图和元信息会缓存到本机（`%LOCALAPPDATA%\VideoSorter\...`），
-  刷新时会复用已缓存的元信息，并在缩略图需要显示时读取。文件被修改过会自动重新识别。
-  （这一版改进了静音识别，升级后第一次扫描会把旧缓存重新识别一遍；
-  之前没法测音量时留下的「未测音量」结果，装好 PyAV 后再扫描也会自动补测。）
-* 悬停预览在鼠标停留约 0.35 秒后才开始（划过不会触发），同一时间只解码一个视频，最高 30 fps 显示；
-  4K 等大文件解码跟不上时会自动跳帧，保证按原速播放。停留时长可改 `config.py` 的 `HOVER_PREVIEW_DELAY_MS`。
-* 想清掉缓存：菜单「工具 → 清空缩略图缓存」。
+* 后台扫描只对新增、修改或还未索引的视频进行解码。
+* 已有列表和元信息保存在本机 SQLite 索引中。缩略图按需读取。
+* 使用「工具 → 打开缓存文件位置」查看缓存，或用「清空缩略图缓存」清理缩略图和目录索引。
 
 ## 支持的格式
 
@@ -162,6 +102,8 @@ rm、rmvb、ogv、divx、mxf、dv 等（列表在 `video_sorter/models.py` 的 `
 * 代码本身跨平台（macOS / Linux 也能跑，双击会调用对应的 Finder / 文件管理器）；`packaging/build.py` 在 macOS / Linux 上也能打包，但自动发布只做了 Windows。
 
 ## 项目结构
+
+C++ 原生版位于 [native/](native/)，下面是保留用于兼容与性能对照的 1.x Python 源码。
 
 ```
 main.py                      入口

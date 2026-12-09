@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="videosorter-icon.png">../../assets/videosorter-icon.png</file>
+    </qresource>
+</RCC>

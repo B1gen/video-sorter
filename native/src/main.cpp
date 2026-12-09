@@ -1,0 +1,214 @@
+#include "library.hpp"
+#include "player.hpp"
+#include "window.hpp"
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QDir>
+#include <QFile>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QIcon>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMediaPlayer>
+#include <QSlider>
+#include <QVideoFrame>
+#include <QVideoSink>
+#include <QVideoWidget>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTextStream>
+#include <QTimer>
+#include <QThread>
+#include <QStyleFactory>
+
+namespace {
+bool waitUntil(const std::function<bool()> &condition) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!condition() && timer.elapsed() < 5000) {
+        qApp->processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(5);
+    }
+    return condition();
+}
+
+bool checkPlayback(const QString &filename) {
+    Player player;
+    player.resize(960, 540);
+    player.show();
+    player.open({QFileInfo(filename).absoluteFilePath()}, 0);
+    auto *media = player.findChild<QMediaPlayer *>();
+    auto *view = player.findChild<QVideoWidget *>();
+    QSlider *slider = nullptr;
+    for (auto *candidate : player.findChildren<QSlider *>())
+        if (candidate->accessibleName() == "播放进度")
+            slider = candidate;
+    if (!slider || !media || !view)
+        return false;
+    auto *sink = view->videoSink();
+    if (!waitUntil([&] { return sink->videoFrame().isValid() && media->duration() >= 1600; }))
+        return false;
+    if (media->playbackState() != QMediaPlayer::PlayingState)
+        return false;
+    slider->setSliderDown(true);
+    slider->setSliderPosition(800);
+    if (!waitUntil([&] { const auto pts = sink->videoFrame().startTime();
+                         return pts >= 650000 && pts <= 950000; }))
+        return false;
+    slider->setSliderDown(false);
+    if (media->playbackState() != QMediaPlayer::PlayingState)
+        return false;
+    media->pause();
+    slider->setSliderDown(true);
+    slider->setSliderPosition(300);
+    slider->setSliderPosition(1300);
+    if (!waitUntil([&] { const auto pts = sink->videoFrame().startTime();
+                         return pts >= 1150000 && pts <= 1450000; }))
+        return false;
+    slider->setSliderDown(false);
+    const bool stayedPaused = media->playbackState() == QMediaPlayer::PausedState;
+    player.release();
+    return stayedPaused;
+}
+
+int selfTest(const QString &sample) {
+    if (QApplication::windowIcon().isNull() || QApplication::windowIcon().pixmap(32, 32).isNull())
+        return 1;
+    QTemporaryDir sandbox;
+    if (!sandbox.isValid())
+        return 1;
+    QDir dir(sandbox.path());
+    if (!dir.mkdir("videos"))
+        return 1;
+    const auto media = dir.filePath("videos");
+    const auto cache = dir.filePath("cache");
+    auto write = [&](const QString &name, const QByteArray &text) {
+        QFile file(QDir(media).filePath(name));
+        return file.open(QIODevice::WriteOnly) && file.write(text) == text.size();
+    };
+    const Cancellation active{false};
+    if (!write("旧的视频.mp4", "invalid but selectable"))
+        return 1;
+    auto first = scanLibrary({media}, true, cache, active);
+    if (first.videos.size() != 1 || first.decoded != 1 || first.warnings.size() ||
+        first.videos.first().error.isEmpty())
+        return 1;
+    bool snapshotSeen = false;
+    auto reopened = scanLibrary({media}, true, cache, active, [&snapshotSeen](Videos saved) {
+        snapshotSeen = saved.size() == 1 && saved.first().name == "旧的视频.mp4";
+    });
+    if (!snapshotSeen || reopened.videos.size() != 1 || reopened.decoded != 0)
+        return 1;
+    if (!QFile::remove(QDir(media).filePath("旧的视频.mp4")) || !write("新增.mp4", "new file"))
+        return 1;
+    auto refreshed = scanLibrary({media}, true, cache, active);
+    if (refreshed.decoded != 1 || refreshed.videos.size() != 1 ||
+        refreshed.videos.first().name != "新增.mp4")
+        return 1;
+    if (!write("新增.mp4", "edited file with a different size"))
+        return 1;
+    const auto edited = scanLibrary({media}, true, cache, active);
+    if (edited.decoded != 1 || edited.videos.first().bytes <= refreshed.videos.first().bytes)
+        return 1;
+    const Cancellation stopped{true};
+    if (!scanLibrary({media}, true, cache, stopped).cancelled)
+        return 1;
+    const auto afterCancel = scanLibrary({media}, true, cache, active);
+    if (afterCancel.videos.size() != 1 || afterCancel.decoded != 0)
+        return 1;
+    Window window(cache);
+    window.show();
+    qApp->processEvents();
+    window.close();
+    if (!sample.isEmpty() && !checkPlayback(sample)) {
+        QTextStream(stderr) << "Playback / timeline check failed\n";
+        return 1;
+    }
+    return 0;
+}
+
+void setTheme(QApplication &app) {
+    app.setStyle(QStyleFactory::create("Fusion"));
+    QPalette palette;
+    palette.setColor(QPalette::Window, QColor("#1a202b"));
+    palette.setColor(QPalette::WindowText, QColor("#eaf0fc"));
+    palette.setColor(QPalette::Base, QColor("#121821"));
+    palette.setColor(QPalette::AlternateBase, QColor("#1c2533"));
+    palette.setColor(QPalette::Text, QColor("#eaf0fc"));
+    palette.setColor(QPalette::Button, QColor("#2b3648"));
+    palette.setColor(QPalette::ButtonText, QColor("#f0f5ff"));
+    palette.setColor(QPalette::Highlight, QColor("#205796"));
+    palette.setColor(QPalette::HighlightedText, Qt::white);
+    palette.setColor(QPalette::PlaceholderText, QColor("#aab8cc"));
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, QColor("#7c899e"));
+    palette.setColor(QPalette::Disabled, QPalette::Text, QColor("#7c899e"));
+    app.setPalette(palette);
+}
+}
+
+int main(int argc, char **argv) {
+    QApplication app(argc, argv);
+    app.setOrganizationName("VideoSorter");
+    app.setApplicationName("VideoSorterNative");
+    app.setApplicationDisplayName("VideoSorter · 视频分类器");
+    app.setApplicationVersion(VIDEO_SORTER_VERSION);
+    app.setWindowIcon(QIcon(":/icons/videosorter-icon.png"));
+    setTheme(app);
+
+    QCommandLineParser command;
+    command.setApplicationDescription("VideoSorter");
+    command.addHelpOption();
+    command.addVersionOption();
+    const QCommandLineOption test("self-test", "运行索引和窗口自检");
+    const QCommandLineOption report("scan-report", "扫描指定目录并输出 JSON 计时");
+    const QCommandLineOption flat("flat", "只扫描当前目录");
+    const QCommandLineOption cache("cache-dir", "使用单独的缓存目录", "path");
+    command.addOptions({test, report, flat, cache});
+    command.addPositionalArgument("path", "要打开的文件或目录", "[path …]");
+    command.process(app);
+    if (command.isSet(test))
+        return selfTest(command.positionalArguments().value(0));
+    const auto paths = command.positionalArguments();
+    const QString cacheDir = command.isSet(cache) ? QDir(command.value(cache)).absolutePath() :
+        QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (command.isSet(report)) {
+        if (paths.empty()) {
+            QTextStream(stderr) << "--scan-report requires a directory or file\n";
+            return 2;
+        }
+        const Cancellation cancel{false};
+        QElapsedTimer timer;
+        timer.start();
+        qint64 firstList = -1;
+        const auto scanned = scanLibrary(paths, !command.isSet(flat), cacheDir, cancel, [&](Videos) {
+            firstList = timer.nsecsElapsed();
+        });
+        QJsonObject stats{
+            {"videos", int(scanned.videos.size())}, {"decoded", int(scanned.decoded)},
+            {"snapshot_ms", firstList < 0 ? QJsonValue() : QJsonValue(firstList / 1e6)},
+            {"total_ms", timer.nsecsElapsed() / 1e6},
+        };
+        for (auto type : {Video::None, Video::Silent, Video::Audible}) {
+            const auto count = std::count_if(scanned.videos.begin(), scanned.videos.end(),
+                [type](const Video &video){ return video.audio == type; });
+            stats.insert(type == Video::None ? "without_audio" : type == Video::Silent ? "silent" : "audible",
+                         int(count));
+        }
+        stats.insert("thumbnails", int(std::count_if(scanned.videos.begin(), scanned.videos.end(),
+            [](const Video &video){ return !video.thumbnail.isEmpty(); })));
+        stats.insert("errors", int(std::count_if(scanned.videos.begin(), scanned.videos.end(),
+            [](const Video &video){ return !video.error.isEmpty(); })));
+        QTextStream(stdout) << QJsonDocument(stats).toJson(QJsonDocument::Compact) << '\n';
+        for (const auto &warning : scanned.warnings)
+            QTextStream(stderr) << warning << '\n';
+        return scanned.warnings.isEmpty() ? 0 : 1;
+    }
+    Window window(cacheDir);
+    window.show();
+    if (!paths.isEmpty())
+        QTimer::singleShot(0, &window, [&]{ window.open(paths); });
+    return app.exec();
+}

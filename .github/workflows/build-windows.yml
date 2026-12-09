@@ -7,71 +7,138 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
-  PYTHONUTF8: "1"
+  FFMPEG_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-09-12-43/ffmpeg-n8.1.4-6-gb017be31ff-win64-lgpl-shared-8.1.zip
+  FFMPEG_SHA256: e049b54216721009e113c226bbe8f9f851fc3110d999cfe35f9dcb8099bcf15b
 
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v7
+      - uses: jurplel/install-qt-action@v4
         with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements.txt
+          version: '6.8.3'
+          arch: win64_mingw
+          modules: qtmultimedia
+          tools: 'tools_mingw1310,qt.tools.win64_mingw1310'
+          add-tools-to-path: true
+          cache: true
 
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller pillow pytest
-
-      - name: Unit tests
-        run: python -m pytest -q tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-
-      - name: Build folder version
-        run: python packaging/build.py --zip
-
-      - name: Build single-file exe
-        run: python packaging/build.py --onefile
-
-      - name: Self-test packaged exes
+      - name: Install FFmpeg SDK
         shell: pwsh
         run: |
-          $failed = $false
-          foreach ($exe in @("dist\VideoSorter\VideoSorter.exe", "dist\VideoSorter.exe")) {
-            $report = Join-Path $env:RUNNER_TEMP ("report-" + [guid]::NewGuid() + ".txt")
-            $process = Start-Process -FilePath $exe -ArgumentList "--self-test", "`"$report`"" -Wait -PassThru
-            Write-Host "== $exe (exit $($process.ExitCode))"
-            if (Test-Path $report) { Get-Content $report -Encoding utf8 } else { Write-Host "no report written" }
-            if ($process.ExitCode -ne 0) { $failed = $true }
+          $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-sdk.zip"
+          $directory = Join-Path $env:RUNNER_TEMP "ffmpeg-sdk"
+          curl.exe --fail --location --retry 3 $env:FFMPEG_URL --output $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) {
+            throw "FFmpeg SDK archive checksum does not match."
           }
-          if ($failed) { exit 1 }
+          Expand-Archive $archive $directory
+          $sdk = Get-ChildItem $directory -Directory | Select-Object -First 1
+          if (-not (Test-Path (Join-Path $sdk.FullName "include/libavformat/avformat.h"))) {
+            throw "FFmpeg SDK archive does not contain the development headers."
+          }
+          "FFMPEG_ROOT=$($sdk.FullName)" >> $env:GITHUB_ENV
+          (Join-Path $sdk.FullName "bin") >> $env:GITHUB_PATH
 
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S native -B build-native-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++ "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DFFMPEG_ROOT=$env:FFMPEG_ROOT" -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-native-win --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Read application version
+        id: version
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content native/CMakeLists.txt -Raw), 'project\(VideoSorterNative VERSION (\d+\.\d+\.\d+)').Groups[1].Value
+          if (-not $version) { throw "Missing application version." }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Deploy Windows folder
+        shell: pwsh
+        run: |
+          $dist = "dist/VideoSorter"
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          Copy-Item build-native-win/VideoSorterNative.exe $dist
+          windeployqt.exe --release --no-translations --add-plugin-types multimedia,sqldrivers,imageformats "$dist/VideoSorterNative.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($prefix in @("avcodec", "avformat", "avutil", "swresample", "swscale")) {
+            Get-ChildItem "$env:FFMPEG_ROOT/bin/$prefix-*.dll" | ForEach-Object {
+              if (-not (Test-Path (Join-Path $dist $_.Name))) { Copy-Item $_.FullName $dist }
+            }
+          }
+          New-Item -ItemType Directory "$dist/licenses" | Out-Null
+          Copy-Item "$env:FFMPEG_ROOT/LICENSE.txt" "$dist/licenses/FFmpeg.txt"
+          Copy-Item native/third-party.md "$dist/licenses/"
+          Copy-Item native/README.md "$dist/README.md"
+          $sdkBin = (Get-Command windeployqt.exe).Source | Split-Path
+          foreach ($plugin in @("platforms/qwindows.dll", "platforms/qoffscreen.dll",
+            "multimedia/ffmpegmediaplugin.dll", "imageformats/qjpeg.dll", "sqldrivers/qsqlite.dll")) {
+            $source = Join-Path (Split-Path $sdkBin) "plugins/$plugin"
+            $target = Join-Path $dist $plugin
+            if (-not (Test-Path $target)) {
+              New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
+              Copy-Item $source $target
+            }
+          }
+
+      - name: Check packaged app and media playback
+        shell: pwsh
+        run: |
+          $sample = Join-Path $env:RUNNER_TEMP "playback-sample.mp4"
+          & "$env:FFMPEG_ROOT/bin/ffmpeg.exe" -hide_banner -loglevel error -f lavfi -i "testsrc2=size=320x180:rate=25:duration=2" -c:v mpeg4 -q:v 4 $sample
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $qtBin = (Get-Command windeployqt.exe).Source | Split-Path
+          $ffmpegBin = Join-Path $env:FFMPEG_ROOT "bin"
+          $env:PATH = (($env:PATH -split ';') | Where-Object { $_ -ne $qtBin -and $_ -ne $ffmpegBin }) -join ';'
+          Remove-Item Env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:QT_FFMPEG_DECODING_HW_DEVICE_TYPES = ","
+          $test = Start-Process -FilePath "dist/VideoSorter/VideoSorterNative.exe" -ArgumentList "--self-test", "`"$sample`"" -Wait -PassThru
+          if ($test.ExitCode -ne 0) { exit $test.ExitCode }
+          Compress-Archive -Path dist/VideoSorter -DestinationPath "dist/VideoSorter-$env:VERSION-Windows-x64.zip"
+
+      - uses: actions/upload-artifact@v7
         with:
           name: VideoSorter-windows
-          path: |
-            dist/VideoSorter.exe
-            dist/VideoSorter-*-windows.zip
+          path: dist/VideoSorter-*-Windows-x64.zip
           if-no-files-found: error
 
-      - name: Publish release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: VideoSorter-windows
+      - name: Publish native Windows release
         run: |
-          $version = python -c "import video_sorter; print(video_sorter.__version__)"
-          $tag = "v$version"
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --target $env:GITHUB_SHA --title "视频分类器 $version" --notes-file packaging/release_notes.md
-          }
-          gh release upload $tag dist/VideoSorter.exe "dist/VideoSorter-$version-windows.zip" --clobber
+          tag="v$VERSION"
+          if gh release view "$tag" --json isDraft --jq .isDraft > /tmp/videosorter-release-state 2>/dev/null; then
+            if [ "$(cat /tmp/videosorter-release-state)" = false ]; then
+              echo "$tag is already published."
+              exit 0
+            fi
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --draft --title "VideoSorter $VERSION" --notes-file native/release-notes.md
+          fi
+          gh release upload "$tag" "VideoSorter-$VERSION-Windows-x64.zip" --clobber
+          gh release edit "$tag" --draft=false --latest

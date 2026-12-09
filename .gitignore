@@ -7,3 +7,6 @@ dist/
 *.spec
 .DS_Store
 Thumbs.db
+
+/build-native/
+/build-native-win/
