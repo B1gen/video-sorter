@@ -12,6 +12,7 @@
 #include <QMediaMetaData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -26,6 +27,15 @@
 #include <utility>
 
 namespace {
+class TimelineStyle final : public QProxyStyle {
+public:
+    int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget,
+                  QStyleHintReturn *data) const override {
+        const int buttons = QProxyStyle::styleHint(hint, option, widget, data);
+        return hint == SH_Slider_AbsoluteSetButtons ? buttons | Qt::LeftButton : buttons;
+    }
+};
+
 class Surface final : public QVideoWidget {
 public:
     explicit Surface(std::function<void()> fullscreen)
@@ -119,6 +129,9 @@ Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this))
     error->setWordWrap(true);
     error->hide();
     slider->setAccessibleName("播放进度");
+    auto *timelineStyle = new TimelineStyle;
+    timelineStyle->setParent(slider);
+    slider->setStyle(timelineStyle);
     slider->setEnabled(false);
     slider->setRange(0, 0);
     scrub->setSingleShot(true);

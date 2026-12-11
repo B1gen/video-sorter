@@ -1,4 +1,5 @@
 #include "library.hpp"
+#include "thumbnails.hpp"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -6,6 +7,7 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QHash>
+#include <QLockFile>
 #include <QSet>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -29,6 +31,21 @@ const QString schema = QStringLiteral(
     "mtime INTEGER, duration REAL, fps REAL, width INTEGER, height INTEGER, codec TEXT, audio INTEGER, "
     "error TEXT, thumbnail TEXT)");
 
+std::filesystem::path fileSystemPath(const QString &path) {
+#ifdef Q_OS_WIN
+    return std::filesystem::path(path.toStdWString());
+#else
+    return std::filesystem::path(QFile::encodeName(path).constData());
+#endif
+}
+
+bool fileMissing(const QString &path) {
+    std::error_code error;
+    const auto status = std::filesystem::symlink_status(fileSystemPath(path), error);
+    return status.type() == std::filesystem::file_type::not_found &&
+        (!error || error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory);
+}
+
 class Index {
 public:
     explicit Index(const QString &directory)
@@ -44,7 +61,9 @@ public:
         query.exec("PRAGMA journal_mode=WAL");
         query.exec("PRAGMA synchronous=NORMAL");
         ready = query.exec(schema) && query.exec(
-            "CREATE TABLE IF NOT EXISTS catalog (scope TEXT, path TEXT, PRIMARY KEY(scope,path))");
+            "CREATE TABLE IF NOT EXISTS catalog (scope TEXT, path TEXT, PRIMARY KEY(scope,path))") &&
+            query.exec("CREATE INDEX IF NOT EXISTS catalog_path ON catalog(path)") &&
+            query.exec("CREATE TABLE IF NOT EXISTS thumbnail_cleanup (thumbnail TEXT PRIMARY KEY, filename TEXT)");
     }
 
     ~Index() {
@@ -85,7 +104,8 @@ public:
         return video;
     }
 
-    bool save(const QString &scope, const Videos &videos, const QVector<qsizetype> &changed) {
+    bool save(const QString &scope, const Videos &videos, const QVector<qsizetype> &changed,
+              const QStringList &missing) {
         if (!ready || !db.transaction())
             return false;
         QSqlQuery update(db);
@@ -127,13 +147,68 @@ public:
                 return false;
             }
         }
+        if (!recordRemovedVideos(missing)) {
+            db.rollback();
+            return false;
+        }
         if (db.commit())
             return true;
         db.rollback();
         return false;
     }
 
+    void cleanRemovedThumbnails(const QString &cacheDir, const Cancellation &cancel) {
+        if (!ready || cancel)
+            return;
+        QSqlQuery pending(db);
+        if (!pending.exec("SELECT thumbnail,filename FROM thumbnail_cleanup") || !pending.next())
+            return;
+        QList<QPair<QString, QString>> jobs;
+        do {
+            jobs.append({pending.value(0).toString(), pending.value(1).toString()});
+        } while (!cancel && pending.next());
+        pending.finish();
+
+        const QFileInfo directory(QDir(cacheDir).filePath("thumbs"));
+        QLockFile lock(thumbnailMaintenanceLock(cacheDir));
+        if (cancel || directory.isSymLink() || (directory.exists() && !lock.tryLock(500)))
+            return;
+        QSqlQuery done(db);
+        done.prepare("DELETE FROM thumbnail_cleanup WHERE thumbnail=?");
+        for (const auto &[thumbnail, filename] : jobs) {
+            if (cancel)
+                break;
+            // A file restored after the scan may reuse the same cache key.
+            if (QFileInfo::exists(filename) || (fileMissing(filename) && removeCachedThumbnail(cacheDir, thumbnail))) {
+                done.bindValue(0, thumbnail);
+                done.exec();
+            }
+        }
+    }
+
 private:
+    bool recordRemovedVideos(const QStringList &missing) {
+        if (missing.isEmpty())
+            return true;
+        QSqlQuery queue(db), forgetScopes(db), forgetVideo(db);
+        if (!queue.prepare("INSERT OR IGNORE INTO thumbnail_cleanup SELECT thumbnail,filename "
+                           "FROM video WHERE path=? AND thumbnail<>''") ||
+            !forgetScopes.prepare("DELETE FROM catalog WHERE path=?") ||
+            !forgetVideo.prepare("DELETE FROM video WHERE path=?"))
+            return false;
+        for (const QString &path : missing) {
+            if (!fileMissing(path))
+                continue;
+            const QString key = pathKey(path);
+            for (auto *query : {&queue, &forgetScopes, &forgetVideo}) {
+                query->bindValue(0, key);
+                if (!query->exec())
+                    return false;
+            }
+        }
+        return true;
+    }
+
     static Video read(const QSqlQuery &query) {
         Video video;
         video.path = query.value(1).toString();
@@ -160,12 +235,7 @@ private:
 
 qint64 fileStamp(const QFileInfo &info) {
     std::error_code error;
-#ifdef Q_OS_WIN
-    const std::filesystem::path path(info.absoluteFilePath().toStdWString());
-#else
-    const std::filesystem::path path(QFile::encodeName(info.absoluteFilePath()).constData());
-#endif
-    const auto time = std::filesystem::last_write_time(path, error);
+    const auto time = std::filesystem::last_write_time(fileSystemPath(info.absoluteFilePath()), error);
     return error ? info.lastModified().toMSecsSinceEpoch() : time.time_since_epoch().count();
 }
 
@@ -329,6 +399,8 @@ ScanResult scanLibrary(const QStringList &roots, bool recursive, const QString &
             continue;
         }
         if (!root.isDir() || !root.isReadable()) {
+            if (previousRows.contains(pathKey(location)) && fileMissing(root.absoluteFilePath()))
+                continue;
             result.warnings.append(QString("无法访问：%1").arg(location));
             continue;
         }
@@ -393,8 +465,16 @@ ScanResult scanLibrary(const QStringList &roots, bool recursive, const QString &
         result.decoded = done;
     }
     result.cancelled = cancel;
-    if (!cancel && result.warnings.empty() && (!changed.empty() || seen != QSet<QString>(previousRows.keyBegin(), previousRows.keyEnd())))
-        if (!index.save(scope, result.videos, changed))
+    if (!cancel && result.warnings.empty()) {
+        QStringList missing;
+        for (auto row = previousRows.cbegin(); row != previousRows.cend(); ++row)
+            if (!seen.contains(row.key()))
+                missing.append(std::as_const(previous)[row.value()].path);
+        if ((!changed.empty() || !missing.empty() || seen.size() != previousRows.size()) &&
+            !index.save(scope, result.videos, changed, missing))
             result.warnings.append("无法保存目录索引");
+        else
+            index.cleanRemovedThumbnails(cacheDir, cancel);
+    }
     return result;
 }

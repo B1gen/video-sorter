@@ -80,6 +80,28 @@ QString alternateThumbnailPath(const QString &path) {
     return path.endsWith(".jpg") ? path.chopped(4) + ".webp" : QString{};
 }
 
+QString thumbnailMaintenanceLock(const QString &cacheDir) {
+    return QDir(thumbnailDirectory(cacheDir)).filePath(".webp-migration.lock");
+}
+
+bool removeCachedThumbnail(const QString &cacheDir, const QString &indexedPath) {
+    const QFileInfo directory(thumbnailDirectory(cacheDir));
+    const QFileInfo indexed(indexedPath);
+    static const QRegularExpression cacheFilename(QStringLiteral("^[a-f0-9]{64}\\.(jpg|webp)$"));
+    if (directory.isSymLink() || pathKey(indexed.absolutePath()) != pathKey(directory.absoluteFilePath()) ||
+        !cacheFilename.match(indexed.fileName()).hasMatch())
+        return true;
+
+    bool removed = true;
+    for (const QString &extension : {QStringLiteral(".jpg"), QStringLiteral(".webp")}) {
+        QFile file(QDir(directory.absoluteFilePath()).filePath(indexed.completeBaseName() + extension));
+        const QFileInfo info(file);
+        if (info.isFile() || info.isSymLink())
+            removed = (file.remove() || !QFileInfo::exists(file.fileName())) && removed;
+    }
+    return removed;
+}
+
 bool thumbnailMigrationNeeded(const QString &cacheDir) {
     const QString directory = thumbnailDirectory(cacheDir);
     const QFileInfo info(directory);
@@ -92,7 +114,7 @@ ThumbnailMigration migrateThumbnails(const QString &cacheDir, const Cancellation
     if (cancel || !thumbnailMigrationNeeded(cacheDir))
         return result;
     const QString directory = thumbnailDirectory(cacheDir);
-    QLockFile lock(QDir(directory).filePath(".webp-migration.lock"));
+    QLockFile lock(thumbnailMaintenanceLock(cacheDir));
     if (!lock.tryLock(0) || QFileInfo::exists(migrationMarker(directory)))
         return result;
 

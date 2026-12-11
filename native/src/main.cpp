@@ -15,6 +15,7 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QListWidget>
+#include <QLockFile>
 #include <QMediaPlayer>
 #include <QMouseEvent>
 #include <QSlider>
@@ -28,6 +29,7 @@
 #include <QThread>
 #include <QToolButton>
 #include <QStyleFactory>
+#include <QStyleOptionSlider>
 
 namespace {
 bool waitUntil(const std::function<bool()> &condition) {
@@ -140,6 +142,35 @@ bool checkPlayback(const QString &filename) {
     if (media->playbackState() != QMediaPlayer::PlayingState)
         return false;
 
+    auto clickTimeline = [slider](int position) {
+        QStyleOptionSlider option;
+        option.initFrom(slider);
+        option.orientation = Qt::Horizontal;
+        option.minimum = slider->minimum();
+        option.maximum = slider->maximum();
+        option.sliderPosition = position;
+        option.sliderValue = position;
+        const QPoint point = slider->style()->subControlRect(
+            QStyle::CC_Slider, &option, QStyle::SC_SliderHandle, slider).center();
+        QMouseEvent press(QEvent::MouseButtonPress, point, slider->mapToGlobal(point),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, point, slider->mapToGlobal(point),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(slider, &press);
+        QApplication::sendEvent(slider, &release);
+    };
+    clickTimeline(450);
+    if (!waitUntil([&] { return media->position() >= 425 && media->position() <= 475; }) ||
+        media->playbackState() != QMediaPlayer::PlayingState)
+        return false;
+    media->pause();
+    clickTimeline(1100);
+    if (!waitUntil([&] { const auto pts = sink->videoFrame().startTime();
+                         return pts >= 1000000 && pts <= 1200000; }) ||
+        media->playbackState() != QMediaPlayer::PausedState)
+        return false;
+    media->play();
+
     slider->setSliderDown(true);
     slider->setSliderPosition(800);
     if (!waitUntil([&] { const auto pts = sink->videoFrame().startTime();
@@ -210,6 +241,39 @@ bool checkThumbnailCompression(const QString &cacheDir) {
     return again.changed == 0 && again.savedBytes == 0;
 }
 
+bool checkDeletedThumbnail(const QString &root, const QString &sample) {
+    const QDir dir(root);
+    if (!dir.mkdir("cleanup-videos"))
+        return false;
+    const QString media = dir.filePath("cleanup-videos");
+    const QString cache = dir.filePath("cleanup-cache");
+    const QString deleted = QDir(media).filePath("待删除.mp4");
+    const QString kept = QDir(media).filePath("保留.mp4");
+    if (!QFile::copy(sample, deleted) || !QFile::copy(sample, kept))
+        return false;
+    const Cancellation active{false}, stopped{true};
+    const auto initial = scanLibrary({media}, true, cache, active);
+    const auto singleFile = scanLibrary({deleted}, false, cache, active);
+    if (initial.videos.size() != 2 || singleFile.videos.size() != 1)
+        return false;
+    const QString thumbnail = singleFile.videos.first().thumbnail;
+    const QString alternate = thumbnail.endsWith(".jpg") ? alternateThumbnailPath(thumbnail) :
+        thumbnail.chopped(5) + ".jpg";
+    if (thumbnail.isEmpty() || !QFile::copy(thumbnail, alternate) || !QFile::remove(deleted))
+        return false;
+    if (!scanLibrary({media}, true, cache, stopped).cancelled || !QFile::exists(thumbnail))
+        return false;
+    QLockFile maintenance(thumbnailMaintenanceLock(cache));
+    if (!maintenance.tryLock() || !scanLibrary({media}, true, cache, active).warnings.isEmpty() ||
+        !QFile::exists(thumbnail) || !QFile::exists(alternate))
+        return false;
+    maintenance.unlock();
+    const auto refreshed = scanLibrary({media}, true, cache, active);
+    return refreshed.warnings.isEmpty() && refreshed.decoded == 0 && refreshed.videos.size() == 1 &&
+        refreshed.videos.first().path == kept && QFile::exists(refreshed.videos.first().thumbnail) &&
+        !QFile::exists(thumbnail) && !QFile::exists(alternate);
+}
+
 int selfTest(const QString &sample) {
     if (QApplication::windowIcon().isNull() || QApplication::windowIcon().pixmap(32, 32).isNull())
         return 1;
@@ -257,6 +321,10 @@ int selfTest(const QString &sample) {
         return 1;
     if (!checkThumbnailCompression(cache)) {
         QTextStream(stderr) << "Thumbnail compression check failed\n";
+        return 1;
+    }
+    if (!sample.isEmpty() && !checkDeletedThumbnail(sandbox.path(), sample)) {
+        QTextStream(stderr) << "Deleted thumbnail cleanup check failed\n";
         return 1;
     }
     Window window(cache);
