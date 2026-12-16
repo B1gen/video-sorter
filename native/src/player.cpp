@@ -2,7 +2,6 @@
 #include "library.hpp"
 
 #include <QApplication>
-#include <QGraphicsOpacityEffect>
 #include <QVariantAnimation>
 #include <QAudioOutput>
 #include <QCheckBox>
@@ -195,7 +194,7 @@ Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this))
     header->addWidget(title, 1);
     header->addWidget(queueButton);
     layout->addWidget(topBar);
-    auto *stage = new QHBoxLayout;
+    stage = new QHBoxLayout;
     stage->addWidget(surface, 1);
     stage->addWidget(queue);
     layout->addLayout(stage, 1);
@@ -219,25 +218,26 @@ Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this))
     idle->setSingleShot(true);
     idle->setInterval(2000);
     fade = new QVariantAnimation(this);
-    fade->setDuration(250);
+    fade->setDuration(850);
+    fade->setEasingCurve(QEasingCurve::InOutSine);
     fade->setStartValue(1.0);
     fade->setEndValue(0.0);
-    for (QWidget *panel : {topBar, bottomBar, static_cast<QWidget *>(queue)}) {
-        auto *opacity = new QGraphicsOpacityEffect(panel);
-        opacity->setOpacity(1);
-        panel->setGraphicsEffect(opacity);
-        connect(fade, &QVariantAnimation::valueChanged, panel, [opacity](const QVariant &value) {
-            opacity->setOpacity(value.toReal());
-        });
-    }
+    connect(fade, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        topBar->setWindowOpacity(value.toReal());
+        bottomBar->setWindowOpacity(value.toReal());
+        queue->setWindowOpacity(value.toReal());
+    });
     connect(idle, &QTimer::timeout, this, [this] {
         if (QApplication::mouseButtons() || QApplication::activePopupWidget() || slider->isSliderDown()) {
             idle->start();
             return;
         }
+        fade->setDirection(QAbstractAnimation::Forward);
         fade->start();
     });
     connect(fade, &QVariantAnimation::finished, this, [this] {
+        if (fade->direction() == QAbstractAnimation::Backward)
+            return;
         surface->setFocus();
         topBar->hide();
         bottomBar->hide();
@@ -361,27 +361,80 @@ void Player::release() {
 }
 
 void Player::setFullscreen(bool enabled) {
+    if (enabled == fullscreenMode)
+        return;
+    idle->stop();
+    fade->stop();
+    fade->setCurrentTime(0);
     fullscreenMode = enabled;
+    auto *column = static_cast<QVBoxLayout *>(layout());
     if (enabled) {
-        layout()->setContentsMargins(0, 0, 0, 0);
+        // QVideoWidget renders into a native child window. Owned tool windows
+        // can composite above it without changing the video layout.
+        column->removeWidget(topBar);
+        column->removeWidget(bottomBar);
+        stage->removeWidget(queue);
+        column->setContentsMargins(0, 0, 0, 0);
+        for (QWidget *panel : {topBar, bottomBar, static_cast<QWidget *>(queue)}) {
+            panel->setParent(this, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus |
+                                   Qt::NoDropShadowWindowHint);
+            panel->setAttribute(Qt::WA_ShowWithoutActivating);
+        }
+        topBar->layout()->setContentsMargins(12, 8, 12, 8);
+        bottomBar->layout()->setContentsMargins(12, 8, 12, 8);
+        positionOverlays();
         qApp->installEventFilter(this);
     } else {
         qApp->removeEventFilter(this);
-        layout()->unsetContentsMargins();
+        for (QWidget *panel : {topBar, bottomBar, static_cast<QWidget *>(queue)}) {
+            panel->setWindowOpacity(1);
+            panel->setParent(this, Qt::Widget);
+            panel->setAttribute(Qt::WA_ShowWithoutActivating, false);
+        }
+        topBar->layout()->setContentsMargins(0, 0, 0, 0);
+        bottomBar->layout()->setContentsMargins(0, 0, 0, 0);
+        column->unsetContentsMargins();
+        column->insertWidget(0, topBar);
+        column->addWidget(bottomBar);
+        stage->addWidget(queue);
     }
+    column->activate();
+    surface->unsetCursor();
+    topBar->show();
+    bottomBar->show();
+    queue->setVisible(queueButton->isChecked());
+    surface->setFocus();
     showControls();
     buttonIcon(fullscreen, controlIcon(ControlGlyph::Fullscreen, enabled),
                enabled ? "退出全屏" : "全屏");
 }
 
+void Player::positionOverlays() {
+    const QPoint origin = mapToGlobal(QPoint());
+    const int headerHeight = topBar->sizeHint().height();
+    const int footerHeight = bottomBar->sizeHint().height();
+    const int queueWidth = qMin(queue->maximumWidth(), width() / 3);
+    topBar->setGeometry(QRect(origin, QSize(width(), headerHeight)));
+    bottomBar->setGeometry(QRect(origin + QPoint(0, height() - footerHeight), QSize(width(), footerHeight)));
+    queue->setGeometry(QRect(origin + QPoint(width() - queueWidth, headerHeight),
+                             QSize(queueWidth, qMax(0, height() - headerHeight - footerHeight))));
+}
+
 bool Player::eventFilter(QObject *object, QEvent *event) {
     switch (event->type()) {
+    case QEvent::Resize:
+    case QEvent::Move:
+    case QEvent::LayoutRequest:
+        if (object == this || object == window() ||
+            (event->type() == QEvent::LayoutRequest && (object == topBar || object == bottomBar)))
+            positionOverlays();
+        break;
     case QEvent::MouseMove:
     case QEvent::MouseButtonPress:
     case QEvent::Wheel:
     case QEvent::KeyPress:
         if (auto *widget = qobject_cast<QWidget *>(object);
-            widget && (widget == this || isAncestorOf(widget)))
+            widget && (widget == this || isAncestorOf(widget) || widget->window()->parentWidget() == this))
             showControls();
         break;
     default:
@@ -391,15 +444,20 @@ bool Player::eventFilter(QObject *object, QEvent *event) {
 }
 
 void Player::showControls() {
-    fade->stop();
-    fade->setCurrentTime(0);
+    if (!fullscreenMode)
+        return;
+    if (fade->currentTime() > 0 && fade->direction() == QAbstractAnimation::Forward) {
+        fade->setDirection(QAbstractAnimation::Backward);
+        if (fade->state() == QAbstractAnimation::Stopped)
+            fade->start();
+    }
     if (topBar->isHidden()) {
         surface->unsetCursor();
         topBar->show();
         bottomBar->show();
         queue->setVisible(queueButton->isChecked());
     }
-    if (fullscreenMode && media->playbackState() == QMediaPlayer::PlayingState)
+    if (media->playbackState() == QMediaPlayer::PlayingState)
         idle->start();
     else
         idle->stop();

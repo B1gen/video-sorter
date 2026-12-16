@@ -191,26 +191,33 @@ bool checkPlayback(const QString &filename) {
         return false;
 
     media->setPosition(0);
-    media->setPlaybackRate(0.25);
+    media->setPlaybackRate(0.2);
     player.setFullscreen(true);
     media->play();
-    if (!waitUntil([&] { return !slider->isVisible(); }) ||
-        playlist->isVisible() || playlistButton->isVisible() ||
-        !waitUntil([&] { return view->size() == player.size(); }))
+    auto fixedVideo = [&] { return view->geometry() == player.rect(); };
+    auto *bar = slider->window();
+    if (!waitUntil(fixedVideo) || bar == &player || !playlist->isVisible() ||
+        !waitUntil([&] { return bar->windowOpacity() < 0.8; }) ||
+        bar->windowOpacity() < 0.2 || !fixedVideo() ||
+        !waitUntil([&] { return !slider->isVisible(); }) ||
+        playlist->isVisible() || playlistButton->isVisible() || !fixedVideo())
         return false;
     const QPoint point = view->rect().center();
     QMouseEvent move(QEvent::MouseMove, point, view->mapToGlobal(point),
                      Qt::NoButton, Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(view, &move);
-    if (!slider->isVisible() || !playlist->isVisible() || !playlistButton->isVisible())
+    if (!slider->isVisible() || !playlist->isVisible() || !playlistButton->isVisible() ||
+        !waitUntil([&] { return bar->windowOpacity() > 0.99; }) || !fixedVideo())
         return false;
     playlistButton->click();
-    if (!waitUntil([&] { return !slider->isVisible(); }))
+    if (!fixedVideo() || !waitUntil([&] { return !slider->isVisible(); }))
         return false;
     media->pause();
-    if (!slider->isVisible() || playlist->isVisible())
+    if (!slider->isVisible() || playlist->isVisible() || !fixedVideo())
         return false;
     player.setFullscreen(false);
+    if (slider->window() != &player || !slider->isVisible() || playlist->isVisible())
+        return false;
     const bool stayedPaused = media->playbackState() == QMediaPlayer::PausedState;
     player.release();
     return stayedPaused;

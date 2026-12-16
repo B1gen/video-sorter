@@ -9,6 +9,7 @@ class QLabel;
 class QListWidget;
 class QSlider;
 class QTimer;
+class QHBoxLayout;
 class QVariantAnimation;
 class QToolButton;
 class QVideoWidget;
@@ -28,6 +29,7 @@ signals:
     void escapeRequested();
 private:
     bool eventFilter(QObject *object, QEvent *event) override;
+    void positionOverlays();
     void showControls();
     void togglePlay();
     void seekRelative(qint64 milliseconds);
@@ -51,6 +53,7 @@ private:
     QComboBox *tracks;
     QComboBox *captions;
     QCheckBox *repeat;
+    QHBoxLayout *stage;
     QWidget *topBar;
     QWidget *bottomBar;
     QToolButton *queueButton;
