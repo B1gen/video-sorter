@@ -187,6 +187,30 @@ bool checkPlayback(const QString &filename) {
                          return pts >= 1150000 && pts <= 1450000; }))
         return false;
     slider->setSliderDown(false);
+    if (media->playbackState() != QMediaPlayer::PausedState)
+        return false;
+
+    media->setPosition(0);
+    media->setPlaybackRate(0.25);
+    player.setFullscreen(true);
+    media->play();
+    if (!waitUntil([&] { return !slider->isVisible(); }) ||
+        playlist->isVisible() || playlistButton->isVisible() ||
+        !waitUntil([&] { return view->size() == player.size(); }))
+        return false;
+    const QPoint point = view->rect().center();
+    QMouseEvent move(QEvent::MouseMove, point, view->mapToGlobal(point),
+                     Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view, &move);
+    if (!slider->isVisible() || !playlist->isVisible() || !playlistButton->isVisible())
+        return false;
+    playlistButton->click();
+    if (!waitUntil([&] { return !slider->isVisible(); }))
+        return false;
+    media->pause();
+    if (!slider->isVisible() || playlist->isVisible())
+        return false;
+    player.setFullscreen(false);
     const bool stayedPaused = media->playbackState() == QMediaPlayer::PausedState;
     player.release();
     return stayedPaused;

@@ -9,6 +9,7 @@ class QLabel;
 class QListWidget;
 class QSlider;
 class QTimer;
+class QVariantAnimation;
 class QToolButton;
 class QVideoWidget;
 class QComboBox;
@@ -26,6 +27,8 @@ signals:
     void fullscreenRequested();
     void escapeRequested();
 private:
+    bool eventFilter(QObject *object, QEvent *event) override;
+    void showControls();
     void togglePlay();
     void seekRelative(qint64 milliseconds);
     void showTime(qint64 position);
@@ -48,6 +51,12 @@ private:
     QComboBox *tracks;
     QComboBox *captions;
     QCheckBox *repeat;
+    QWidget *topBar;
+    QWidget *bottomBar;
+    QToolButton *queueButton;
+    QTimer *idle;
+    QVariantAnimation *fade;
+    bool fullscreenMode = false;
     QTimer *scrub;
     QStringList paths;
     qint64 pending = -1;

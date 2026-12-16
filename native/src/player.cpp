@@ -1,6 +1,9 @@
 #include "player.hpp"
 #include "library.hpp"
 
+#include <QApplication>
+#include <QGraphicsOpacityEffect>
+#include <QVariantAnimation>
 #include <QAudioOutput>
 #include <QCheckBox>
 #include <QComboBox>
@@ -155,12 +158,12 @@ Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this))
                    checked ? "取消静音" : "静音");
     });
     mute->setCheckable(true);
-    auto *queueButton = tool(controlIcon(ControlGlyph::Playlist, true), "收起播放列表", [this](bool visible) {
+    queueButton = tool(controlIcon(ControlGlyph::Playlist, true), "收起播放列表", [this](bool visible) {
         queue->setVisible(visible);
     });
     queueButton->setCheckable(true);
     queueButton->setChecked(true);
-    connect(queueButton, &QToolButton::toggled, this, [queueButton](bool visible) {
+    connect(queueButton, &QToolButton::toggled, this, [this](bool visible) {
         buttonIcon(queueButton, controlIcon(ControlGlyph::Playlist, visible),
                    visible ? "收起播放列表" : "展开播放列表");
     });
@@ -185,26 +188,65 @@ Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this))
     updateTracks();
 
     auto *layout = new QVBoxLayout(this);
-    auto *header = new QHBoxLayout;
+    topBar = new QWidget;
+    auto *header = new QHBoxLayout(topBar);
+    header->setContentsMargins(0, 0, 0, 0);
     header->addWidget(back);
     header->addWidget(title, 1);
     header->addWidget(queueButton);
-    layout->addLayout(header);
+    layout->addWidget(topBar);
     auto *stage = new QHBoxLayout;
     stage->addWidget(surface, 1);
     stage->addWidget(queue);
     layout->addLayout(stage, 1);
-    layout->addWidget(error);
+    bottomBar = new QWidget;
+    auto *footer = new QVBoxLayout(bottomBar);
+    footer->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(bottomBar);
+    footer->addWidget(error);
     auto *timeline = new QHBoxLayout;
     timeline->addWidget(slider, 1);
     timeline->addWidget(clock);
-    layout->addLayout(timeline);
+    footer->addLayout(timeline);
     auto *controls = new QHBoxLayout;
     for (auto *widget : std::initializer_list<QWidget *>{previous, play, next, mute, volume, speed, tracks, captions, repeat})
         controls->addWidget(widget);
     controls->addStretch();
     controls->addWidget(fullscreen);
-    layout->addLayout(controls);
+    footer->addLayout(controls);
+
+    idle = new QTimer(this);
+    idle->setSingleShot(true);
+    idle->setInterval(2000);
+    fade = new QVariantAnimation(this);
+    fade->setDuration(250);
+    fade->setStartValue(1.0);
+    fade->setEndValue(0.0);
+    for (QWidget *panel : {topBar, bottomBar, static_cast<QWidget *>(queue)}) {
+        auto *opacity = new QGraphicsOpacityEffect(panel);
+        opacity->setOpacity(1);
+        panel->setGraphicsEffect(opacity);
+        connect(fade, &QVariantAnimation::valueChanged, panel, [opacity](const QVariant &value) {
+            opacity->setOpacity(value.toReal());
+        });
+    }
+    connect(idle, &QTimer::timeout, this, [this] {
+        if (QApplication::mouseButtons() || QApplication::activePopupWidget() || slider->isSliderDown()) {
+            idle->start();
+            return;
+        }
+        fade->start();
+    });
+    connect(fade, &QVariantAnimation::finished, this, [this] {
+        surface->setFocus();
+        topBar->hide();
+        bottomBar->hide();
+        queue->hide();
+        surface->setCursor(Qt::BlankCursor);
+    });
+    setMouseTracking(true);
+    for (auto *widget : findChildren<QWidget *>())
+        widget->setMouseTracking(true);
 
     connect(queue, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row < 0 || row >= paths.size())
@@ -233,6 +275,8 @@ Player::Player(QWidget *parent) : QWidget(parent), media(new QMediaPlayer(this))
         }
     });
     connect(media, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState state) {
+        if (fullscreenMode)
+            showControls();
         const bool playing = state == QMediaPlayer::PlayingState;
         buttonIcon(play, playing ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay, playing ? "暂停" : "播放");
     });
@@ -317,8 +361,48 @@ void Player::release() {
 }
 
 void Player::setFullscreen(bool enabled) {
+    fullscreenMode = enabled;
+    if (enabled) {
+        layout()->setContentsMargins(0, 0, 0, 0);
+        qApp->installEventFilter(this);
+    } else {
+        qApp->removeEventFilter(this);
+        layout()->unsetContentsMargins();
+    }
+    showControls();
     buttonIcon(fullscreen, controlIcon(ControlGlyph::Fullscreen, enabled),
                enabled ? "退出全屏" : "全屏");
+}
+
+bool Player::eventFilter(QObject *object, QEvent *event) {
+    switch (event->type()) {
+    case QEvent::MouseMove:
+    case QEvent::MouseButtonPress:
+    case QEvent::Wheel:
+    case QEvent::KeyPress:
+        if (auto *widget = qobject_cast<QWidget *>(object);
+            widget && (widget == this || isAncestorOf(widget)))
+            showControls();
+        break;
+    default:
+        break;
+    }
+    return QWidget::eventFilter(object, event);
+}
+
+void Player::showControls() {
+    fade->stop();
+    fade->setCurrentTime(0);
+    if (topBar->isHidden()) {
+        surface->unsetCursor();
+        topBar->show();
+        bottomBar->show();
+        queue->setVisible(queueButton->isChecked());
+    }
+    if (fullscreenMode && media->playbackState() == QMediaPlayer::PlayingState)
+        idle->start();
+    else
+        idle->stop();
 }
 
 void Player::togglePlay() {

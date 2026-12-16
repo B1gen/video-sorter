@@ -818,6 +818,8 @@ void Window::showLibrary() {
 
 void Window::toggleFullscreen() {
     setWindowState(windowState() ^ Qt::WindowFullScreen);
+    menuBar()->setVisible(!isFullScreen());
+    statusBar()->setVisible(!isFullScreen());
     if (player)
         player->setFullscreen(isFullScreen());
 }
